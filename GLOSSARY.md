@@ -1,4 +1,4 @@
-# Carrot Home
+# Wellshome
 
 Obsidian 工作台主页插件，将日注、任务、项目甘特图与 Obsidian 书签聚合在同一工作台视图中。
 

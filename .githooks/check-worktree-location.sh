@@ -30,7 +30,7 @@ BLOCKED: Linked git worktree must not be placed inside iCloud Drive:
   $REAL_ROOT
 
 Create linked worktrees outside iCloud instead, e.g.:
-  git worktree add /tmp/carrot-home-worktrees/<name> -b <branch> <base>
+  git worktree add /tmp/wellshome-worktrees/<name> -b <branch> <base>
 
 If this worktree was just created, remove it immediately:
   git worktree remove --force "$REAL_ROOT"

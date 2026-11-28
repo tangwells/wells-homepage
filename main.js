@@ -6,8 +6,9 @@ var __chModules = {
   "./constants.js": function (require, module, exports) {
 'use strict';
 
-const VIEW_TYPE = 'carrot-home-view';
-const PLUGIN_ID = 'carrot-home';
+const VIEW_TYPE = 'wellshome-view';
+const LEGACY_VIEW_TYPE = 'carrot-home-view';
+const PLUGIN_ID = 'wellshome';
 
 const DEFAULT_SETTINGS = {
   title: '我的工作台',
@@ -52,6 +53,7 @@ const CN_WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 
 module.exports = {
   VIEW_TYPE,
+  LEGACY_VIEW_TYPE,
   PLUGIN_ID,
   DEFAULT_SETTINGS,
   DAY_PERIODS,
@@ -63,12 +65,12 @@ module.exports = {
 'use strict';
 
 const { Plugin } = require('obsidian');
-const { VIEW_TYPE, DEFAULT_SETTINGS } = require('./constants');
+const { VIEW_TYPE, LEGACY_VIEW_TYPE, PLUGIN_ID, DEFAULT_SETTINGS } = require('./constants');
 const { normalizeSettings } = require('./utils/settings');
-const { CarrotHomeView } = require('./view/carrot-home-view');
-const { CarrotHomeSettingTab } = require('./ui/settings-tab');
+const { WellshomeView } = require('./view/wellshome-view');
+const { WellshomeSettingTab } = require('./ui/settings-tab');
 
-class CarrotHomePlugin extends Plugin {
+class WellshomePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
 
@@ -78,9 +80,9 @@ class CarrotHomePlugin extends Plugin {
     this.openingPromise = null;
     this.unloading = false;
 
-    this.registerView(VIEW_TYPE, (leaf) => new CarrotHomeView(leaf, this));
+    this.registerView(VIEW_TYPE, (leaf) => new WellshomeView(leaf, this));
 
-    this.addRibbonIcon('home', '打开 Carrot Home 工作台', () => {
+    this.addRibbonIcon('home', '打开 Wellshome 工作台', () => {
       void this.activateView();
     });
 
@@ -97,23 +99,21 @@ class CarrotHomePlugin extends Plugin {
       name: '打开工作台设置',
       callback: () => {
         const activeLeaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
-        if (activeLeaf && activeLeaf.view instanceof CarrotHomeView) {
+        if (activeLeaf && activeLeaf.view instanceof WellshomeView) {
           activeLeaf.view.openSettings();
         } else {
           this.app.setting?.open?.();
-          this.app.setting?.openTabById?.(this.manifest.id);
+          this.app.setting?.openTabById?.(this.manifest?.id || PLUGIN_ID);
         }
       },
     });
 
-    this.addSettingTab(new CarrotHomeSettingTab(this.app, this));
+    this.addSettingTab(new WellshomeSettingTab(this.app, this));
 
     this.app.workspace.onLayoutReady(() => {
       if (this.unloading) return;
-      if (this.settings.openOnStartup) {
-        void this.openStartupHomepage();
-      }
       this.registerHomepageLifecycleEvents();
+      void this.initializeHomepageOnLayoutReady();
     });
   }
 
@@ -194,6 +194,74 @@ class CarrotHomePlugin extends Plugin {
     return this.openingPromise;
   }
 
+  async migrateLegacyViewLeaves() {
+    if (this.unloading || !LEGACY_VIEW_TYPE || LEGACY_VIEW_TYPE === VIEW_TYPE) return;
+
+    const legacyLeaves = [];
+    const seen = new Set();
+    const collect = (leaf) => {
+      if (!leaf || seen.has(leaf)) return;
+      const stateType = typeof leaf.getViewState === 'function' ? leaf.getViewState()?.type : '';
+      const viewType = leaf.view && typeof leaf.view.getViewType === 'function' ? leaf.view.getViewType() : '';
+      if (stateType === LEGACY_VIEW_TYPE || viewType === LEGACY_VIEW_TYPE) {
+        seen.add(leaf);
+        legacyLeaves.push(leaf);
+      }
+    };
+
+    if (typeof this.app.workspace.iterateAllLeaves === 'function') {
+      this.app.workspace.iterateAllLeaves(collect);
+    } else if (typeof this.app.workspace.iterateRootLeaves === 'function') {
+      this.app.workspace.iterateRootLeaves(collect);
+    } else if (typeof this.app.workspace.getLeavesOfType === 'function') {
+      for (const leaf of this.app.workspace.getLeavesOfType(LEGACY_VIEW_TYPE) || []) {
+        collect(leaf);
+      }
+    }
+
+    if (legacyLeaves.length === 0) return;
+
+    const existingNew = this.app.workspace.getLeavesOfType ? this.app.workspace.getLeavesOfType(VIEW_TYPE) : [];
+    let hasNewView = Boolean(existingNew && existingNew.length > 0);
+    this.isOpeningHome = true;
+    try {
+      for (const leaf of legacyLeaves) {
+        if (this.unloading) return;
+        if (!hasNewView && typeof leaf.setViewState === 'function') {
+          const currentState = typeof leaf.getViewState === 'function' ? leaf.getViewState() || {} : {};
+          const nextState = {
+            type: VIEW_TYPE,
+            state: (currentState && typeof currentState.state === 'object' && currentState.state) || {},
+          };
+          if (typeof currentState?.pinned === 'boolean') nextState.pinned = currentState.pinned;
+          if (typeof currentState?.active === 'boolean') nextState.active = currentState.active;
+          try {
+            await leaf.setViewState(nextState);
+            hasNewView = true;
+          } catch (_err) {
+            // 单个旧视图迁移失败时跳过，避免影响后续启动流程
+          }
+        } else if (typeof leaf.detach === 'function') {
+          leaf.detach();
+        }
+      }
+    } finally {
+      this.isOpeningHome = false;
+    }
+  }
+
+  async initializeHomepageOnLayoutReady() {
+    try {
+      await this.migrateLegacyViewLeaves();
+    } catch (_err) {
+      // 迁移异常不应阻断启动主页打开
+    }
+    if (this.unloading) return;
+    if (this.settings.openOnStartup) {
+      await this.openStartupHomepage();
+    }
+  }
+
   async openStartupHomepage() {
     const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
     if (existing && existing.length > 0) return;
@@ -243,7 +311,7 @@ class CarrotHomePlugin extends Plugin {
   }
 }
 
-module.exports = CarrotHomePlugin;
+module.exports = WellshomePlugin;
 
   },
   "./parsers/execution.js": function (require, module, exports) {
@@ -4302,7 +4370,7 @@ function createGanttCardSection({
       canvas.appendChild(todayLine);
 
       ganttRenderSeq++;
-      const markerPrefix = `ch-dep-carrot-home-${ganttRenderSeq}`;
+      const markerPrefix = `ch-dep-wellshome-${ganttRenderSeq}`;
       const svgNS = 'http://www.w3.org/2000/svg';
       const visibleTaskGeom = new Map();
       let suppressBarClickUntil = 0;
@@ -6167,7 +6235,7 @@ function createModalManager(ctx) {
     const imgFiles = (app.vault.getFiles ? app.vault.getFiles() : []).filter((f) =>
       /\.(png|jpe?g|webp|gif|svg)$/i.test(f.path)
     );
-    showModal('Carrot Home 工作台设置', (body, close) => {
+    showModal('Wellshome 工作台设置', (body, close) => {
       function addToggle(label, key) {
         const row = el('div', 'ch-settings-row');
         row.appendChild(el('span', '', label));
@@ -6320,7 +6388,7 @@ module.exports = {
 const { PluginSettingTab, Setting } = require('obsidian');
 const { DEFAULT_SETTINGS } = require('../constants');
 
-class CarrotHomeSettingTab extends PluginSettingTab {
+class WellshomeSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -6330,7 +6398,7 @@ class CarrotHomeSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('h2', { text: 'Carrot Home 工作台设置' });
+    containerEl.createEl('h2', { text: 'Wellshome 工作台设置' });
 
     new Setting(containerEl).setName('主页启动与空标签接管').setHeading();
 
@@ -6461,7 +6529,7 @@ class CarrotHomeSettingTab extends PluginSettingTab {
 }
 
 module.exports = {
-  CarrotHomeSettingTab,
+  WellshomeSettingTab,
 };
 
   },
@@ -7864,6 +7932,7 @@ module.exports = {
 'use strict';
 
 const Obsidian = require('obsidian');
+const { VIEW_TYPE } = require('../constants');
 const { renderTokensInto } = require('./dom');
 const { tokenizeRichLine } = require('../parsers/markdown');
 
@@ -7979,7 +8048,7 @@ function bindNativeMarkdownEvents(container, app, sourcePath) {
     if (href) {
       app?.workspace?.trigger?.('hover-link', {
         event: e,
-        source: 'carrot-home-view',
+        source: VIEW_TYPE,
         hoverParent: container,
         targetEl: link,
         linktext: href,
@@ -8127,7 +8196,7 @@ module.exports = {
 };
 
   },
-  "./view/carrot-home-view.js": function (require, module, exports) {
+  "./view/wellshome-view.js": function (require, module, exports) {
 'use strict';
 
 const Obsidian = require('obsidian');
@@ -8145,7 +8214,7 @@ const { createJournalCardSection } = require('../ui/journal-card');
 const { createTasksCardSection } = require('../ui/tasks-card');
 const { createGanttCardSection } = require('../ui/gantt-card');
 
-class CarrotHomeView extends ItemView {
+class WellshomeView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -8636,7 +8705,7 @@ class CarrotHomeView extends ItemView {
 }
 
 module.exports = {
-  CarrotHomeView,
+  WellshomeView,
 };
 
   }

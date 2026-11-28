@@ -16,6 +16,6 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 
 This repository lives inside iCloud Drive (`~/Library/Mobile Documents/`). **NEVER** create a linked git worktree anywhere inside `~/Library/Mobile Documents/` (including relative paths such as `.worktrees/` or `../...` resolved from this repo).
 
-- Always place linked worktrees (e.g. during `/implement-spec`) outside iCloud Drive under `/tmp/carrot-home-worktrees/<name>`.
-- Example: `git worktree add /tmp/carrot-home-worktrees/<ticket-slug> -b <branch> <base>`
+- Always place linked worktrees (e.g. during `/implement-spec`) outside iCloud Drive under `/tmp/wellshome-worktrees/<name>`.
+- Example: `git worktree add /tmp/wellshome-worktrees/<ticket-slug> -b <branch> <base>`
 - Mechanically enforced by `.githooks/post-checkout` and `.githooks/pre-commit`, which block linked worktrees located inside `Library/Mobile Documents`.

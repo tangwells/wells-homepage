@@ -1,7 +1,8 @@
 'use strict';
 
-const VIEW_TYPE = 'carrot-home-view';
-const PLUGIN_ID = 'carrot-home';
+const VIEW_TYPE = 'wellshome-view';
+const LEGACY_VIEW_TYPE = 'carrot-home-view';
+const PLUGIN_ID = 'wellshome';
 
 const DEFAULT_SETTINGS = {
   title: '我的工作台',
@@ -46,6 +47,7 @@ const CN_WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 
 module.exports = {
   VIEW_TYPE,
+  LEGACY_VIEW_TYPE,
   PLUGIN_ID,
   DEFAULT_SETTINGS,
   DAY_PERIODS,

@@ -1,12 +1,12 @@
 'use strict';
 
 const { Plugin } = require('obsidian');
-const { VIEW_TYPE, DEFAULT_SETTINGS } = require('./constants');
+const { VIEW_TYPE, LEGACY_VIEW_TYPE, PLUGIN_ID, DEFAULT_SETTINGS } = require('./constants');
 const { normalizeSettings } = require('./utils/settings');
-const { CarrotHomeView } = require('./view/carrot-home-view');
-const { CarrotHomeSettingTab } = require('./ui/settings-tab');
+const { WellshomeView } = require('./view/wellshome-view');
+const { WellshomeSettingTab } = require('./ui/settings-tab');
 
-class CarrotHomePlugin extends Plugin {
+class WellshomePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
 
@@ -16,9 +16,9 @@ class CarrotHomePlugin extends Plugin {
     this.openingPromise = null;
     this.unloading = false;
 
-    this.registerView(VIEW_TYPE, (leaf) => new CarrotHomeView(leaf, this));
+    this.registerView(VIEW_TYPE, (leaf) => new WellshomeView(leaf, this));
 
-    this.addRibbonIcon('home', '打开 Carrot Home 工作台', () => {
+    this.addRibbonIcon('home', '打开 Wellshome 工作台', () => {
       void this.activateView();
     });
 
@@ -35,23 +35,21 @@ class CarrotHomePlugin extends Plugin {
       name: '打开工作台设置',
       callback: () => {
         const activeLeaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
-        if (activeLeaf && activeLeaf.view instanceof CarrotHomeView) {
+        if (activeLeaf && activeLeaf.view instanceof WellshomeView) {
           activeLeaf.view.openSettings();
         } else {
           this.app.setting?.open?.();
-          this.app.setting?.openTabById?.(this.manifest.id);
+          this.app.setting?.openTabById?.(this.manifest?.id || PLUGIN_ID);
         }
       },
     });
 
-    this.addSettingTab(new CarrotHomeSettingTab(this.app, this));
+    this.addSettingTab(new WellshomeSettingTab(this.app, this));
 
     this.app.workspace.onLayoutReady(() => {
       if (this.unloading) return;
-      if (this.settings.openOnStartup) {
-        void this.openStartupHomepage();
-      }
       this.registerHomepageLifecycleEvents();
+      void this.initializeHomepageOnLayoutReady();
     });
   }
 
@@ -132,6 +130,74 @@ class CarrotHomePlugin extends Plugin {
     return this.openingPromise;
   }
 
+  async migrateLegacyViewLeaves() {
+    if (this.unloading || !LEGACY_VIEW_TYPE || LEGACY_VIEW_TYPE === VIEW_TYPE) return;
+
+    const legacyLeaves = [];
+    const seen = new Set();
+    const collect = (leaf) => {
+      if (!leaf || seen.has(leaf)) return;
+      const stateType = typeof leaf.getViewState === 'function' ? leaf.getViewState()?.type : '';
+      const viewType = leaf.view && typeof leaf.view.getViewType === 'function' ? leaf.view.getViewType() : '';
+      if (stateType === LEGACY_VIEW_TYPE || viewType === LEGACY_VIEW_TYPE) {
+        seen.add(leaf);
+        legacyLeaves.push(leaf);
+      }
+    };
+
+    if (typeof this.app.workspace.iterateAllLeaves === 'function') {
+      this.app.workspace.iterateAllLeaves(collect);
+    } else if (typeof this.app.workspace.iterateRootLeaves === 'function') {
+      this.app.workspace.iterateRootLeaves(collect);
+    } else if (typeof this.app.workspace.getLeavesOfType === 'function') {
+      for (const leaf of this.app.workspace.getLeavesOfType(LEGACY_VIEW_TYPE) || []) {
+        collect(leaf);
+      }
+    }
+
+    if (legacyLeaves.length === 0) return;
+
+    const existingNew = this.app.workspace.getLeavesOfType ? this.app.workspace.getLeavesOfType(VIEW_TYPE) : [];
+    let hasNewView = Boolean(existingNew && existingNew.length > 0);
+    this.isOpeningHome = true;
+    try {
+      for (const leaf of legacyLeaves) {
+        if (this.unloading) return;
+        if (!hasNewView && typeof leaf.setViewState === 'function') {
+          const currentState = typeof leaf.getViewState === 'function' ? leaf.getViewState() || {} : {};
+          const nextState = {
+            type: VIEW_TYPE,
+            state: (currentState && typeof currentState.state === 'object' && currentState.state) || {},
+          };
+          if (typeof currentState?.pinned === 'boolean') nextState.pinned = currentState.pinned;
+          if (typeof currentState?.active === 'boolean') nextState.active = currentState.active;
+          try {
+            await leaf.setViewState(nextState);
+            hasNewView = true;
+          } catch (_err) {
+            // 单个旧视图迁移失败时跳过，避免影响后续启动流程
+          }
+        } else if (typeof leaf.detach === 'function') {
+          leaf.detach();
+        }
+      }
+    } finally {
+      this.isOpeningHome = false;
+    }
+  }
+
+  async initializeHomepageOnLayoutReady() {
+    try {
+      await this.migrateLegacyViewLeaves();
+    } catch (_err) {
+      // 迁移异常不应阻断启动主页打开
+    }
+    if (this.unloading) return;
+    if (this.settings.openOnStartup) {
+      await this.openStartupHomepage();
+    }
+  }
+
   async openStartupHomepage() {
     const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
     if (existing && existing.length > 0) return;
@@ -181,4 +247,4 @@ class CarrotHomePlugin extends Plugin {
   }
 }
 
-module.exports = CarrotHomePlugin;
+module.exports = WellshomePlugin;

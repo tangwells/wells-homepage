@@ -15,7 +15,7 @@ const { createJournalCardSection } = require('../ui/journal-card');
 const { createTasksCardSection } = require('../ui/tasks-card');
 const { createGanttCardSection } = require('../ui/gantt-card');
 
-class CarrotHomeView extends ItemView {
+class WellshomeView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -506,5 +506,5 @@ class CarrotHomeView extends ItemView {
 }
 
 module.exports = {
-  CarrotHomeView,
+  WellshomeView,
 };

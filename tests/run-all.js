@@ -216,6 +216,18 @@ function createMockDOM() {
       this.replaceChildren();
     }
 
+    createEl(tag, opts) {
+      const child = new MockElement(tag);
+      if (opts && typeof opts === 'object') {
+        if (opts.text != null) child.textContent = String(opts.text);
+        if (opts.cls) child.className = Array.isArray(opts.cls) ? opts.cls.join(' ') : String(opts.cls);
+      } else if (typeof opts === 'string') {
+        child.textContent = opts;
+      }
+      this.appendChild(child);
+      return child;
+    }
+
     setAttribute(k, v) {
       if (k === 'class') this.className = v;
       else if (k === 'id') this.id = String(v);
@@ -334,7 +346,7 @@ function createMockObsidianClasses() {
   class Plugin {
     constructor(app, manifest) {
       this.app = app;
-      this.manifest = manifest || { id: 'carrot-home' };
+      this.manifest = manifest || { id: 'wellshome' };
       this._views = new Map();
       this._commands = [];
       this._ribbons = [];
@@ -401,7 +413,15 @@ function createMockObsidianClasses() {
     setHeading() { return this; }
     addToggle(fn) { fn({ setValue: () => ({ onChange: () => {} }) }); return this; }
     addText(fn) { fn({ setPlaceholder: () => ({ setValue: () => ({ onChange: () => {} }) }) }); return this; }
-    addDropdown(fn) { fn({ addOption: () => ({ addOption: () => ({ addOption: () => ({ setValue: () => ({ onChange: () => {} }) }) }) }), setValue: () => ({ onChange: () => {} }) }); return this; }
+    addDropdown(fn) {
+      const dd = {
+        addOption() { return dd; },
+        setValue() { return dd; },
+        onChange() { return dd; },
+      };
+      fn(dd);
+      return this;
+    }
     addSlider(fn) { fn({ setLimits: () => ({ setValue: () => ({ setDynamicTooltip: () => ({ onChange: () => {} }) }) }) }); return this; }
   }
 
@@ -1178,7 +1198,7 @@ async function testBundledPluginAndScrollPreservation() {
   const mockObsidian = createMockObsidianClasses();
   const forbiddenModules = [];
   const origLoad = Module._load;
-  let CarrotHomePlugin;
+  let WellshomePlugin;
 
   Module._load = function (request, parent, isMain) {
     if (request === 'obsidian') return mockObsidian;
@@ -1191,13 +1211,22 @@ async function testBundledPluginAndScrollPreservation() {
   try {
     const mainPath = path.join(PLUGIN_ROOT, 'main.js');
     delete require.cache[require.resolve(mainPath)];
-    CarrotHomePlugin = require(mainPath);
+    WellshomePlugin = require(mainPath);
   } finally {
     Module._load = origLoad;
   }
 
   assert.deepStrictEqual(forbiddenModules, [], `移动端兼容插件不应 require Node 内置模块，实际: ${forbiddenModules.join(',')}`);
-  assert.strictEqual(typeof CarrotHomePlugin, 'function');
+  assert.strictEqual(typeof WellshomePlugin, 'function');
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'manifest.json'), 'utf8'));
+  const constants = require('../src/constants');
+  assert.strictEqual(manifest.id, 'wellshome', 'manifest.json id 应为 wellshome');
+  assert.strictEqual(manifest.name, 'Wellshome', 'manifest.json name 应为 Wellshome');
+  assert.strictEqual(constants.PLUGIN_ID, manifest.id, 'PLUGIN_ID 应与 manifest.id 一致');
+  assert.strictEqual(constants.VIEW_TYPE, 'wellshome-view', 'VIEW_TYPE 应为 wellshome-view');
+  const stylesCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'styles.css'), 'utf8');
+  assert.ok(stylesCss.includes('[data-type="wellshome-view"]'), 'styles.css 应匹配 wellshome-view 视图选择器');
 
   const { addDaysYMD } = require('../src/utils/date');
   const today = new Date();
@@ -1297,17 +1326,18 @@ async function testBundledPluginAndScrollPreservation() {
     bmInst.items.push({ type: 'file', path: '04_Project/P1.md', subpath: `#H${i}`, title: `锚点${i}` });
   }
 
-  const plugin = new CarrotHomePlugin(app, { id: 'carrot-home' });
+  const plugin = new WellshomePlugin(app, { id: 'wellshome' });
   plugin.loadData = async () => ({ ganttStatusFilter: 'all' });
   await plugin.onload();
 
-  assert.ok(plugin._views.has('carrot-home-view'), '应注册 carrot-home-view');
+  assert.ok(plugin._views.has('wellshome-view'), '应注册 wellshome-view');
   assert.ok(plugin._commands.some((c) => c.id === 'open'), '应注册 open 命令');
   assert.strictEqual(plugin._ribbons.length, 1, '应注册 Ribbon 图标');
+  assert.ok(plugin._ribbons[0].title.includes('Wellshome'), 'Ribbon 提示应包含 Wellshome');
   assert.strictEqual(plugin._settingTabs.length, 1, '应注册设置页');
 
   const leaf = await plugin.activateView();
-  assert.ok(leaf && leaf.view, 'activateView 应成功打开 CarrotHomeView');
+  assert.ok(leaf && leaf.view, 'activateView 应成功打开 WellshomeView');
   const view = leaf.view;
 
   // 等待首次数据加载与渲染完成
@@ -1528,6 +1558,7 @@ async function testBundledPluginAndScrollPreservation() {
   assert.ok(journalLink, '日注主条目应渲染双链');
   journalLink.dispatchEvent({ type: 'mouseover', target: journalLink });
   assert.strictEqual(app._hoverLinkEvents.length, 1, '悬停双链应触发 hover-link 预览');
+  assert.strictEqual(app._hoverLinkEvents[0].source, 'wellshome-view', 'hover-link source 应为 wellshome-view');
   assert.strictEqual(app._hoverLinkEvents[0].linktext, 'P1');
 
   // 点击双链在有折叠子记录的日注卡片上不应触发折叠展开
@@ -1855,6 +1886,24 @@ async function testBundledPluginAndScrollPreservation() {
   app.workspace.trigger('layout-change');
   assert.strictEqual(view.contentEl.querySelector('.ch-bm-disabled'), null, '重新启用后应自动恢复书签列表');
 
+  // 6.5) 设置页、设置弹窗品牌标题与 open-settings 命令回退
+  const settingTab = plugin._settingTabs[0];
+  settingTab.display();
+  assert.strictEqual(
+    settingTab.containerEl.querySelector('h2')?.textContent,
+    'Wellshome 工作台设置',
+    '设置页标题应为 Wellshome 工作台设置'
+  );
+
+  view.openSettings();
+  const settingsModal = mockDoc.body.querySelector('.ch-modal');
+  assert.ok(settingsModal, 'openSettings 应打开设置弹窗');
+  assert.ok(
+    settingsModal.textContent.includes('Wellshome 工作台设置'),
+    '设置弹窗标题应为 Wellshome 工作台设置'
+  );
+  settingsModal.querySelector('.ch-icon-btn').click();
+
   // 7) 清理与卸载：确认所有 Component 实例均已 unload 且 bookmarks 监听已解绑
   assert.ok(app._getBookmarkListenerCount() > 0, '关闭前应绑定 bookmarks changed 监听');
   assert.ok(mockObsidian.Component.stats.loadedCount > 0, '应创建并加载过 Component 实例');
@@ -1864,6 +1913,81 @@ async function testBundledPluginAndScrollPreservation() {
   assert.strictEqual(view.isClosed, true);
   assert.strictEqual(app._getBookmarkListenerCount(), 0, '关闭视图后必须解绑 bookmarks changed 监听');
   assert.strictEqual(mockObsidian.Component.stats.activeCount, 0, '关闭视图后所有 MarkdownRenderer Component 必须全部 unload');
+
+  // 8) 旧版 carrot-home-view 工作区标签迁移与 open-settings 回退验证
+  const legacyApp = createMockApp({ '06_日志/2026-11-28.md': '# 2026-11-28\n' }, mockDoc);
+  const settingCalls = [];
+  legacyApp.setting = {
+    open: () => settingCalls.push('open'),
+    openTabById: (id) => settingCalls.push(`tab:${id}`),
+  };
+  const legacyLeaves = [];
+  let createdNewTabCount = 0;
+  function makeMockLeaf(initialType, extraState = {}) {
+    const leafObj = {
+      app: legacyApp,
+      view: { getViewType: () => (leafObj._state.type === 'wellshome-view' ? 'wellshome-view' : 'empty') },
+      _state: { type: initialType, state: {}, ...extraState },
+      _detached: false,
+      getRoot: () => legacyApp.workspace.rootSplit,
+      getViewState: () => ({ ...leafObj._state }),
+      updateHeader: () => {},
+      setViewState: async (next) => {
+        leafObj._state = { ...next };
+        const creator = legacyApp._viewCreators.get(next.type);
+        if (creator) {
+          leafObj.view = creator(leafObj);
+          if (leafObj.view.onOpen) await leafObj.view.onOpen();
+        }
+      },
+      detach: () => {
+        leafObj._detached = true;
+        const idx = legacyLeaves.indexOf(leafObj);
+        if (idx >= 0) legacyLeaves.splice(idx, 1);
+      },
+    };
+    legacyLeaves.push(leafObj);
+    return leafObj;
+  }
+
+  const legacyLeaf1 = makeMockLeaf('carrot-home-view', { active: false });
+  const legacyLeaf2 = makeMockLeaf('carrot-home-view', { active: false });
+  const mdLeaf = makeMockLeaf('markdown', { active: true });
+  mdLeaf.view = { getViewType: () => 'markdown' };
+
+  legacyApp.workspace.getLeavesOfType = (type) =>
+    legacyLeaves.filter((l) => l.view && l.view.getViewType && l.view.getViewType() === type);
+  legacyApp.workspace.iterateAllLeaves = (cb) => {
+    for (const l of legacyLeaves.slice()) cb(l);
+  };
+  legacyApp.workspace.iterateRootLeaves = legacyApp.workspace.iterateAllLeaves;
+  legacyApp.workspace.getLeaf = () => {
+    createdNewTabCount++;
+    return makeMockLeaf('empty');
+  };
+
+  const legacyPlugin = new WellshomePlugin(legacyApp, { id: 'wellshome' });
+  legacyPlugin.loadData = async () => ({ openOnStartup: true });
+  await legacyPlugin.onload();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.strictEqual(createdNewTabCount, 0, '迁移旧 carrot-home-view 标签时不得重复新建主页标签');
+  assert.strictEqual(legacyLeaf1._state.type, 'wellshome-view', '首个旧 carrot-home-view 标签应原地升级为 wellshome-view');
+  assert.strictEqual(legacyLeaf2._detached, true, '多余的旧 carrot-home-view 标签应被自动清理');
+  assert.strictEqual(
+    legacyApp.workspace.getLeavesOfType('wellshome-view').length,
+    1,
+    '迁移完成后应仅保留 1 个 wellshome-view 标签'
+  );
+
+  // 关闭迁移后的视图，验证 open-settings 命令在无打开视图时回退至 wellshome 插件设置页
+  await legacyLeaf1.view.onClose();
+  legacyLeaf1.detach();
+  const openSettingsCmd = legacyPlugin._commands.find((c) => c.id === 'open-settings');
+  assert.ok(openSettingsCmd, '应注册 open-settings 命令');
+  openSettingsCmd.callback();
+  assert.deepStrictEqual(settingCalls, ['open', 'tab:wellshome'], 'open-settings 回退应打开 wellshome 设置页');
+  legacyPlugin.onunload();
 }
 
 async function main() {

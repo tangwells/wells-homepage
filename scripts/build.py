@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency CommonJS + CSS bundler for the carrot-home Obsidian plugin."""
+"""Zero-dependency CommonJS + CSS bundler for the Wellshome Obsidian plugin."""
 
 from __future__ import annotations
 

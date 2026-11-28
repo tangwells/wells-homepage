@@ -540,7 +540,7 @@ function createModalManager(ctx) {
     const imgFiles = (app.vault.getFiles ? app.vault.getFiles() : []).filter((f) =>
       /\.(png|jpe?g|webp|gif|svg)$/i.test(f.path)
     );
-    showModal('Carrot Home 工作台设置', (body, close) => {
+    showModal('Wellshome 工作台设置', (body, close) => {
       function addToggle(label, key) {
         const row = el('div', 'ch-settings-row');
         row.appendChild(el('span', '', label));

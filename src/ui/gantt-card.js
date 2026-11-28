@@ -182,7 +182,7 @@ function createGanttCardSection({
       canvas.appendChild(todayLine);
 
       ganttRenderSeq++;
-      const markerPrefix = `ch-dep-carrot-home-${ganttRenderSeq}`;
+      const markerPrefix = `ch-dep-wellshome-${ganttRenderSeq}`;
       const svgNS = 'http://www.w3.org/2000/svg';
       const visibleTaskGeom = new Map();
       let suppressBarClickUntil = 0;

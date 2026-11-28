@@ -1,6 +1,7 @@
 'use strict';
 
 const Obsidian = require('obsidian');
+const { VIEW_TYPE } = require('../constants');
 const { renderTokensInto } = require('./dom');
 const { tokenizeRichLine } = require('../parsers/markdown');
 
@@ -116,7 +117,7 @@ function bindNativeMarkdownEvents(container, app, sourcePath) {
     if (href) {
       app?.workspace?.trigger?.('hover-link', {
         event: e,
-        source: 'carrot-home-view',
+        source: VIEW_TYPE,
         hoverParent: container,
         targetEl: link,
         linktext: href,

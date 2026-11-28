@@ -6,10 +6,10 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-LOG_DIR="$HOME/.local/state/carrot-home-git-sync"
+LOG_DIR="$HOME/.local/state/wellshome-git-sync"
 LOG_FILE="$LOG_DIR/sync.log"
 MAX_LOG_BYTES=524288
-LOCK_DIR="/tmp/carrot-home-git-sync.lock"
+LOCK_DIR="/tmp/wellshome-git-sync.lock"
 
 mkdir -p "$LOG_DIR"
 if [ -f "$LOG_FILE" ]; then
@@ -81,7 +81,7 @@ fi
 if [ -n "$(git status --porcelain)" ]; then
   git add -A
   if ! git diff --cached --quiet; then
-    CARROT_HOME_AUTO_SYNC=1 git commit -m "chore(sync): auto-sync $(date '+%Y-%m-%d %H:%M:%S')" >/dev/null
+    WELLSHOME_AUTO_SYNC=1 git commit -m "chore(sync): auto-sync $(date '+%Y-%m-%d %H:%M:%S')" >/dev/null
     NEW_SHA="$(git rev-parse --short HEAD)"
     log "Committed local changes on '$BRANCH' ($NEW_SHA)."
   fi

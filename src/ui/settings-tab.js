@@ -3,7 +3,7 @@
 const { PluginSettingTab, Setting } = require('obsidian');
 const { DEFAULT_SETTINGS } = require('../constants');
 
-class CarrotHomeSettingTab extends PluginSettingTab {
+class WellshomeSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -13,7 +13,7 @@ class CarrotHomeSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('h2', { text: 'Carrot Home 工作台设置' });
+    containerEl.createEl('h2', { text: 'Wellshome 工作台设置' });
 
     new Setting(containerEl).setName('主页启动与空标签接管').setHeading();
 
@@ -144,5 +144,5 @@ class CarrotHomeSettingTab extends PluginSettingTab {
 }
 
 module.exports = {
-  CarrotHomeSettingTab,
+  WellshomeSettingTab,
 };

@@ -36,6 +36,7 @@ class WellshomeView extends ItemView {
 
     this.clockTimer = null;
     this.spiralMinuteTimer = null;
+    this.journalSessionTimer = null;
     this.resizeObserver = null;
     this.batchTimer = null;
     this.pendingChanges = [];
@@ -353,6 +354,7 @@ class WellshomeView extends ItemView {
 
     this.journalCard = createJournalCardSection({
       app: this.app,
+      obsidian: Obsidian,
       store: this.store,
       getSettings,
       getScrollEl,
@@ -415,6 +417,7 @@ class WellshomeView extends ItemView {
       this.registerEvent(
         this.app.workspace.on('agent-deck:sessions-changed', () => {
           this.spiralController?.scheduleRender({ force: true });
+          this.scheduleJournalSessionRefresh();
         })
       );
       this.registerEvent(
@@ -471,6 +474,24 @@ class WellshomeView extends ItemView {
     }
   }
 
+  scheduleJournalSessionRefresh() {
+    if (this.isClosed || !this.store?.state?.journalData?.exists) return;
+    const periods = this.store.state.journalData.periods || {};
+    const hasBound = Object.values(periods).some(
+      (list) => Array.isArray(list) && list.some((entry) => entry?.boundSessions?.length > 0)
+    );
+    if (!hasBound) return;
+    if (this.journalSessionTimer) clearTimeout(this.journalSessionTimer);
+    this.journalSessionTimer = setTimeout(() => {
+      this.journalSessionTimer = null;
+      if (this.isClosed) return;
+      if (typeof document !== 'undefined' && document.body?.classList?.contains?.('ad-dragging-session')) {
+        return;
+      }
+      this.journalCard?.update();
+    }, 180);
+  }
+
   async onClose() {
     this.isClosed = true;
     this.unbindBookmarksPlugin();
@@ -481,6 +502,10 @@ class WellshomeView extends ItemView {
     if (this.spiralMinuteTimer) {
       clearInterval(this.spiralMinuteTimer);
       this.spiralMinuteTimer = null;
+    }
+    if (this.journalSessionTimer) {
+      clearTimeout(this.journalSessionTimer);
+      this.journalSessionTimer = null;
     }
     if (this.batchTimer) {
       clearTimeout(this.batchTimer);

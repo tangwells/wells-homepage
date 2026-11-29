@@ -5,6 +5,14 @@ const { formatDateYMD, parseYMD, addDaysYMD, pickDefaultJournalPeriod } = requir
 const { el, preserveScroll } = require('../utils/dom');
 const { createMarkdownRenderScope } = require('../utils/markdown-render');
 const { ensureNoteFromTemplate, openFileAtLine } = require('../services/vault-adapter');
+const {
+  hasAgentDeckSessionDrag,
+  readAgentDeckSessionDrag,
+  getDraggingSessionSid,
+  bindAgentDeckSessionToJournalEntry,
+  resolveLiveSessionSnapshot,
+  openBoundAgentSession,
+} = require('../services/agent-deck-adapter');
 const { renderExpandableChildren } = require('./expandable');
 
 const JOURNAL_DOT_LEGEND = [
@@ -24,6 +32,7 @@ function getTimelineDotTitle(kind) {
 
 function createJournalCardSection({
   app,
+  obsidian,
   store,
   getSettings,
   getScrollEl,
@@ -32,6 +41,7 @@ function createJournalCardSection({
   journalSlot,
 }) {
   const contentMdScope = createMarkdownRenderScope();
+  let bindingInFlight = false;
 
   function update() {
     const settings = getSettings();
@@ -179,6 +189,83 @@ function createJournalCardSection({
         }
         headRow.appendChild(bodyEl);
         tlCard.appendChild(headRow);
+
+        if (entry.boundSessions && entry.boundSessions.length > 0) {
+          const sessionsRow = el('div', 'ch-tl-sessions');
+          for (const bs of entry.boundSessions) {
+            const snap = resolveLiveSessionSnapshot(app, bs);
+            const pill = el('div', `ch-tl-session-pill is-${snap.stateKey}`);
+            if (snap.agentColor) {
+              pill.style.setProperty('--ch-session-accent', snap.agentColor);
+            }
+            pill.title = snap.tooltip;
+
+            const mainBtn = el('button', 'ch-tl-session-main');
+            mainBtn.type = 'button';
+            mainBtn.appendChild(el('span', 'ch-tl-session-dot'));
+            mainBtn.appendChild(el('span', 'ch-tl-session-state', snap.stateLabel));
+            mainBtn.appendChild(el('span', 'ch-tl-session-agent', snap.agentLabel));
+            mainBtn.appendChild(el('span', 'ch-tl-session-title', snap.title));
+            mainBtn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openBoundAgentSession(app, obsidian, bs);
+            });
+            pill.appendChild(mainBtn);
+
+            sessionsRow.appendChild(pill);
+          }
+          tlCard.appendChild(sessionsRow);
+        }
+
+        const clearDropState = () => {
+          tlCard.classList.remove('is-session-drop-target', 'is-session-drop-blocked');
+          if (typeof tlCard.removeAttribute === 'function') tlCard.removeAttribute('data-drop-hint');
+          else tlCard.setAttribute('data-drop-hint', '');
+        };
+
+        tlCard.addEventListener('dragover', (e) => {
+          if (!hasAgentDeckSessionDrag(e)) return;
+          e.preventDefault();
+          const dragSid = getDraggingSessionSid(typeof document !== 'undefined' ? document : null);
+          const isDup = Boolean(dragSid && entry.boundSessions?.some((s) => s.sid === dragSid));
+          if (e.dataTransfer) e.dataTransfer.dropEffect = isDup ? 'none' : 'link';
+          tlCard.classList.toggle('is-session-drop-target', !isDup);
+          tlCard.classList.toggle('is-session-drop-blocked', isDup);
+          tlCard.setAttribute('data-drop-hint', isDup ? '已绑定此会话' : '挂为子块');
+        });
+
+        tlCard.addEventListener('dragleave', (e) => {
+          if (e.relatedTarget && typeof tlCard.contains === 'function' && tlCard.contains(e.relatedTarget)) {
+            return;
+          }
+          clearDropState();
+        });
+
+        tlCard.addEventListener('drop', (e) => {
+          if (!hasAgentDeckSessionDrag(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          clearDropState();
+          const sessionData = readAgentDeckSessionDrag(e);
+          if (!sessionData || !sessionData.sid) {
+            if (obsidian?.Notice) new obsidian.Notice('未能识别拖入的 Agent Deck 会话');
+            return;
+          }
+          if (bindingInFlight) return;
+          bindingInFlight = true;
+          void Promise.resolve(
+            bindAgentDeckSessionToJournalEntry({
+              app,
+              obsidian,
+              entry,
+              sessionData,
+              onPathsChanged: onRefreshPaths,
+            })
+          ).finally(() => {
+            bindingInFlight = false;
+          });
+        });
 
         renderExpandableChildren({
           hostEl: tlCard,

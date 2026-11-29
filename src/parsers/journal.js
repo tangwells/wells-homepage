@@ -10,6 +10,7 @@ const {
   tokenizeRichLine,
   extractAndStripInlineTags,
 } = require('./markdown');
+const { parseAgentDeckLink, agentFromBlockId } = require('../services/agent-deck-adapter');
 
 const DAY_PERIOD_TITLE_RE = /^##\s+(清晨|上午|下午|晚上)\s*$/;
 const INLINE_TIME_EXTRACT_RE = /^-\s+(?:\[[^\]]\]\s+)?\*\*(\d{1,2}):(\d{2})\*\*/;
@@ -263,6 +264,8 @@ function parseDailyActiveStatus(content) {
 
 function parseJournalEntryHeader(rawLine, lineNumber, filePath) {
   let s = String(rawLine || '').trimEnd();
+  const blockIdMatch = s.match(/\s+\^([A-Za-z0-9_-]+)\s*$/);
+  const blockId = blockIdMatch ? blockIdMatch[1] : '';
   s = s.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+\^[A-Za-z0-9_-]+\s*$/, '').trim();
   const bulletMatch = s.match(/^[-*+]\s+(.*)$/);
   let body = bulletMatch ? bulletMatch[1].trim() : s;
@@ -379,15 +382,32 @@ function parseJournalEntryHeader(rawLine, lineNumber, filePath) {
     subTimeLabel,
     dateChips,
     tags,
+    blockId,
+    statusKeyword,
     bodyText: body,
     tokens: tokenizeRichLine(body),
   };
 }
 
+function extractClockPreview(clockText) {
+  const s = String(clockText || '').trim();
+  if (!s) return '';
+  const cm = s.match(/共\s*([^\s·]+)/);
+  return cm ? `⏱ ${cm[1]}` : s.slice(0, 22);
+}
+
 function parseJournalChildLine(rawLine, lineNumber) {
-  const indentMatch = String(rawLine || '').match(/^(\s*)(.*)$/);
+  const raw = String(rawLine || '');
+  const indentMatch = raw.match(/^(\s*)(.*)$/);
   const indent = indentMatch ? indentMatch[1] : '';
-  let text = indentMatch ? indentMatch[2] : String(rawLine || '');
+  const indentWidth = indent.replace(/\t/g, '    ').length;
+  const blockIdMatch = raw.match(/\s+\^([A-Za-z0-9_-]+)\s*$/);
+  const blockId = blockIdMatch ? blockIdMatch[1] : '';
+  const linkInfo = parseAgentDeckLink(raw);
+  const markerMatch = raw.match(/<!--\s*ad-(?:turn|summary(?:-pending)?):([A-Za-z0-9_-]+):\d+\s*-->/);
+  const turnMarkerSid = markerMatch ? markerMatch[1] : '';
+
+  let text = indentMatch ? indentMatch[2] : raw;
   text = text
     .replace(/^[-*+]\s+/, '')
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -398,7 +418,20 @@ function parseJournalChildLine(rawLine, lineNumber) {
 
   let kind = 'plain';
   let turnNumber = null;
-  if (text.startsWith('🎯')) {
+  let statusKw = '';
+  let sessionTitle = '';
+
+  const sessionMatch = text.match(
+    /^(?:(DOING|DONE|PAUSED|TOREVIEW|DELEGATED|NEEDOK|ERRORED|HITLIMIT|QUEUED|TODO|WAITING|WAIT|CANCELLED|CANCELED|FAILED)\s+)?🤖\s*(.*)$/
+  );
+  if (sessionMatch && !(!sessionMatch[1] && /^(?:子代理|side chat)\b/i.test(sessionMatch[2]))) {
+    kind = 'session-header';
+    statusKw = sessionMatch[1] || '';
+    sessionTitle = sessionMatch[2]
+      .replace(/^\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\s*/, '')
+      .replace(/^\*\*(.+?)\*\*$/, '$1')
+      .trim();
+  } else if (text.startsWith('🎯')) {
     kind = 'goal';
   } else if (/^💬\s*累计总结/.test(text)) {
     kind = 'summary';
@@ -406,29 +439,91 @@ function parseJournalChildLine(rawLine, lineNumber) {
     kind = 'link';
   } else if (text.startsWith('⏱')) {
     kind = 'clock';
-  } else if (text.startsWith('💬') || text.startsWith('❓')) {
+  } else if (text.startsWith('💬') || text.startsWith('❓') || /^(?:第(\d+)轮|Round\s+(\d+))[：:]/i.test(text)) {
     kind = 'turn';
-    const tm = text.match(/第(\d+)轮/);
-    if (tm) turnNumber = Number(tm[1]);
+    const tm = text.match(/第(\d+)轮|Round\s+(\d+)/i);
+    if (tm) turnNumber = Number(tm[1] || tm[2]);
   }
 
-  const depth = Math.max(1, Math.round(indent.replace(/\t/g, '    ').length / 4));
+  const depth = Math.max(1, Math.round(indentWidth / 4));
   return {
     lineNumber,
     rawLine,
     depth,
+    indentWidth,
     kind,
     turnNumber,
+    blockId,
+    linkInfo,
+    turnMarkerSid,
+    statusKw,
+    sessionTitle,
     text,
     tokens: tokenizeRichLine(text),
   };
 }
 
-function buildChildrenMeta(children) {
+function buildSessionGroupMeta(header, subItems) {
+  const metaItems = [];
+  const turnItems = [];
+  const otherItems = [];
+  let clockItem = null;
+  let linkItem = null;
+  let sid = '';
+  let agent = '';
+
+  for (const item of subItems) {
+    if (!sid && item.linkInfo?.sid) {
+      sid = item.linkInfo.sid;
+      agent = item.linkInfo.agent || agent;
+    }
+    if (!sid && item.turnMarkerSid) {
+      sid = item.turnMarkerSid;
+    }
+    if (item.kind === 'goal' || item.kind === 'summary' || item.kind === 'link') {
+      metaItems.push(item);
+      if (item.kind === 'link' && !linkItem) linkItem = item;
+    } else if (item.kind === 'clock') {
+      clockItem = item;
+    } else if (item.kind === 'turn') {
+      turnItems.push(item);
+    } else {
+      otherItems.push(item);
+    }
+  }
+
+  const clockPreview = clockItem ? extractClockPreview(clockItem.text) : '';
+  const title = header.sessionTitle || linkItem?.linkInfo?.title || '未命名会话';
+  const session = {
+    sid,
+    agent: agent || agentFromBlockId(header.blockId),
+    title,
+    statusKw: header.statusKw || '',
+    clockPreview,
+    linkUrl: linkItem?.linkInfo?.url || '',
+    blockId: header.blockId || '',
+    isNested: true,
+  };
+
+  return {
+    type: 'session',
+    header,
+    metaItems,
+    turnItems,
+    otherItems,
+    clockItem,
+    session,
+  };
+}
+
+function buildChildrenMeta(children, parentContext = null) {
   if (!children || children.length === 0) {
     return {
       totalCount: 0,
       isAgentSession: false,
+      hasStructuredGroups: false,
+      groups: [],
+      boundSessions: [],
       clockPreview: '',
       goalPreview: '',
       summaryItems: [],
@@ -446,17 +541,69 @@ function buildChildrenMeta(children) {
   const turnItems = children.filter((c) => c.kind === 'turn');
   const plainItems = children.filter((c) => c.kind === 'plain');
 
-  let clockPreview = '';
-  if (clocks.length > 0) {
-    const lastClock = clocks[clocks.length - 1].text;
-    const cm = lastClock.match(/共\s*([^\s·]+)/);
-    clockPreview = cm ? `⏱ ${cm[1]}` : lastClock.slice(0, 22);
-  }
+  const clockPreview = clocks.length > 0 ? extractClockPreview(clocks[clocks.length - 1].text) : '';
   const goalPreview = goals.length > 0 ? goals[0].text.replace(/^🎯\s*(?:目标[:：]?\s*)?/, '').trim() : '';
+
+  const groups = [];
+  const boundSessions = [];
+  const seenSids = new Set();
+  const pushSession = (sess) => {
+    if (!sess) return;
+    if (sess.sid) {
+      if (seenSids.has(sess.sid)) return;
+      seenSids.add(sess.sid);
+    }
+    boundSessions.push(sess);
+  };
+
+  let plainBuf = [];
+  const flushPlain = () => {
+    if (plainBuf.length > 0) {
+      groups.push({ type: 'plain', items: plainBuf });
+      plainBuf = [];
+    }
+  };
+
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child.kind === 'session-header') {
+      flushPlain();
+      const subItems = [];
+      let j = i + 1;
+      while (j < children.length && children[j].indentWidth > child.indentWidth) {
+        subItems.push(children[j]);
+        j++;
+      }
+      const group = buildSessionGroupMeta(child, subItems);
+      groups.push(group);
+      pushSession(group.session);
+      i = j - 1;
+      continue;
+    }
+    plainBuf.push(child);
+    if (child.kind === 'link' && child.linkInfo?.sid) {
+      pushSession({
+        sid: child.linkInfo.sid,
+        agent: child.linkInfo.agent || '',
+        title: child.linkInfo.title || '未命名会话',
+        statusKw: parentContext?.statusKw || '',
+        clockPreview,
+        linkUrl: child.linkInfo.url || '',
+        blockId: parentContext?.blockId || '',
+        isNested: false,
+      });
+    }
+  }
+  flushPlain();
+
+  const hasStructuredGroups = groups.some((g) => g.type === 'session');
 
   return {
     totalCount: children.length,
     isAgentSession,
+    hasStructuredGroups,
+    groups,
+    boundSessions,
     clockPreview,
     goalPreview,
     summaryItems: [...goals, ...summaries, ...links, ...clocks],
@@ -479,7 +626,11 @@ function parseDailyJournalTimeline(content, filePath) {
 
   function flushEntry() {
     if (currentEntry && currentPeriod) {
-      currentEntry.childrenMeta = buildChildrenMeta(currentEntry.children);
+      currentEntry.childrenMeta = buildChildrenMeta(currentEntry.children, {
+        statusKw: currentEntry.statusKeyword,
+        blockId: currentEntry.blockId,
+      });
+      currentEntry.boundSessions = currentEntry.childrenMeta.boundSessions || [];
       periods[currentPeriod].push(currentEntry);
     }
     currentEntry = null;
@@ -531,7 +682,7 @@ function parseDailyJournalTimeline(content, filePath) {
     flushEntry();
     const header = parseJournalEntryHeader(line, i, filePath);
     if (header.bodyText || header.badge || header.kind === 'idea' || (header.tags && header.tags.length > 0)) {
-      currentEntry = { ...header, children: [], childrenMeta: null };
+      currentEntry = { ...header, children: [], childrenMeta: null, boundSessions: [] };
     }
   }
   flushEntry();

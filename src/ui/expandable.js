@@ -64,7 +64,7 @@ function renderExpandableChildren({
       renderTokensInto(rowEl, item.tokens, app);
     }
   };
-  const appendChildRow = (child) => {
+  const appendChildRowTo = (targetBox, child) => {
     const rowCls =
       child.kind === 'goal'
         ? 'is-goal'
@@ -78,10 +78,79 @@ function renderExpandableChildren({
       cRow.style.paddingLeft = `${(child.depth - 1) * 14 + 4}px`;
     }
     renderChildInto(cRow, child);
-    childBox.appendChild(cRow);
+    targetBox.appendChild(cRow);
   };
+  const appendChildRow = (child) => appendChildRowTo(childBox, child);
 
-  if (childrenMeta.isAgentSession) {
+  if (childrenMeta.hasStructuredGroups && Array.isArray(childrenMeta.groups)) {
+    const renderPlainGroup = (items) => {
+      for (const item of items) {
+        const cRow = el('div', 'ch-tl-child-row');
+        if (indentPlainChildren && item.depth > 1) {
+          cRow.style.paddingLeft = `${(item.depth - 1) * 14 + 4}px`;
+        }
+        renderChildInto(cRow, item);
+        childBox.appendChild(cRow);
+      }
+    };
+
+    const renderSessionGroup = (group) => {
+      const sessBox = el('div', 'ch-tl-session-group');
+      const head = el('div', 'ch-tl-session-group-head');
+      if (group.session?.statusKw) {
+        head.appendChild(el('span', 'ch-tl-session-group-kw', group.session.statusKw));
+      }
+      head.appendChild(el('span', 'ch-tl-session-group-title', `🤖 ${group.session?.title || '未命名会话'}`));
+      if (group.session?.clockPreview) {
+        head.appendChild(el('span', 'ch-tl-session-group-clock', group.session.clockPreview));
+      }
+      sessBox.appendChild(head);
+
+      for (const mItem of group.metaItems || []) appendChildRowTo(sessBox, mItem);
+      for (const oItem of group.otherItems || []) appendChildRowTo(sessBox, oItem);
+
+      const allTurns = group.turnItems || [];
+      const maxLevel1Turns = 6;
+      const turnsToShow = level === 1 ? allTurns.slice(0, maxLevel1Turns) : allTurns;
+      if (turnsToShow.length > 0) {
+        const turnsWrap = el('div', level >= 2 ? 'ch-tl-turns-scroll' : '');
+        turnsWrap.style.display = 'flex';
+        turnsWrap.style.flexDirection = 'column';
+        turnsWrap.style.gap = '4px';
+        for (const tItem of turnsToShow) {
+          const cRow = el('div', 'ch-tl-child-row');
+          renderChildInto(cRow, tItem);
+          turnsWrap.appendChild(cRow);
+        }
+        sessBox.appendChild(turnsWrap);
+      }
+
+      if (allTurns.length > maxLevel1Turns) {
+        const hiddenCount = allTurns.length - maxLevel1Turns;
+        const moreBtn = el(
+          'button',
+          'ch-tl-more-btn',
+          level === 1
+            ? `展开全部 ${allTurns.length} 条对话记录（还有 ${hiddenCount} 条）`
+            : '仅看最近对话记录'
+        );
+        moreBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          expandMap.set(entryKey, level === 1 ? 2 : 1);
+          if (onToggle) onToggle();
+        });
+        sessBox.appendChild(moreBtn);
+      }
+
+      if (group.clockItem) appendChildRowTo(sessBox, group.clockItem);
+      childBox.appendChild(sessBox);
+    };
+
+    for (const group of childrenMeta.groups) {
+      if (group.type === 'session') renderSessionGroup(group);
+      else renderPlainGroup(group.items || []);
+    }
+  } else if (childrenMeta.isAgentSession) {
     for (const sItem of childrenMeta.summaryItems) appendChildRow(sItem);
     for (const pItem of childrenMeta.plainItems) appendChildRow(pItem);
 

@@ -240,6 +240,10 @@ function createMockDOM() {
       return this.attrs.has(k) ? this.attrs.get(k) : null;
     }
 
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    }
+
     addEventListener(type, fn) {
       if (!this.listeners.has(type)) this.listeners.set(type, []);
       this.listeners.get(type).push(fn);
@@ -1137,6 +1141,106 @@ function testParsersAndUtils() {
     [],
     '冲突开关关闭或核心插件未启用时不应误报'
   );
+
+  // Agent Deck 适配器：纯 JS SHA-256、链接解析、挂为子块与日注层级分组
+  const nodeCrypto = require('crypto');
+  const {
+    shortSessionId,
+    parseAgentDeckLink,
+    formatAgentDeckLinkLine,
+    planChildSessionBind,
+  } = require('../src/services/agent-deck-adapter');
+
+  const testSid = '05fcab29-a600-4000-8000-123456789abc';
+  const expectedShort = BigInt('0x' + nodeCrypto.createHash('sha256').update(testSid).digest('hex').slice(0, 12))
+    .toString(36)
+    .padStart(10, '0');
+  assert.strictEqual(shortSessionId(testSid), expectedShort, '纯 JS shortSessionId 应与 Node crypto SHA-256 完全一致');
+  assert.strictEqual(
+    shortSessionId('中文会话-αβγ'),
+    BigInt('0x' + nodeCrypto.createHash('sha256').update('中文会话-αβγ').digest('hex').slice(0, 12))
+      .toString(36)
+      .padStart(10, '0'),
+    'UTF-8 多字节 shortSessionId 也应与 Node crypto 一致'
+  );
+
+  const agyLink = formatAgentDeckLinkLine('\t\t', 'antigravity', '修复启动聚焦', testSid);
+  assert.strictEqual(parseAgentDeckLink(agyLink)?.sid, testSid);
+  assert.strictEqual(parseAgentDeckLink(agyLink)?.agent, 'antigravity');
+  const ocLink = formatAgentDeckLinkLine('\t', 'opencode', '重构模块', 'oc-sid-1');
+  assert.deepStrictEqual(
+    { agent: parseAgentDeckLink(ocLink)?.agent, sid: parseAgentDeckLink(ocLink)?.sid },
+    { agent: 'opencode', sid: 'oc-sid-1' }
+  );
+
+  const dailyForBind = [
+    '## AI 协同',
+    `- DONE 🤖 **修复启动聚焦** ^agy-focus-${expectedShort}`,
+    `\t- ❓ 第1轮：如何修复？ <!-- ad-turn:${expectedShort}:1 -->`,
+    `\t- 第1轮：已加固逻辑 <!-- ad-turn:${expectedShort}:1 -->`,
+    '\t- ⏱ 13:39–13:54 · 共 15m · Antigravity',
+    '<!-- agent-deck:section:active:end -->',
+    '<!-- agent-deck:layout:end -->',
+    '',
+    '## 上午',
+    '- [I] **11:53** 建立个人与工作知识库边界 [[A01|个人信息管理]]',
+    '\t- 风险提示：注意同步边界',
+    '\t- 原话：需要考虑一下隔离',
+  ].join('\n');
+
+  // 1) 从 ## AI 协同迁移已有 🤖 自动记录块到闪念条目下（不动母块原文，保留普通子项与锁定 DONE 状态）
+  const migratedBind = planChildSessionBind(
+    dailyForBind,
+    8,
+    { sid: testSid, agent: 'antigravity', title: '修复启动聚焦', state: 'run' },
+    { rawLine: '- [I] **11:53** 建立个人与工作知识库边界 [[A01|个人信息管理]]' }
+  );
+  assert.strictEqual(migratedBind.ok, true);
+  assert.strictEqual(migratedBind.migrated, true);
+  assert.ok(
+    migratedBind.text.includes('- [I] **11:53** 建立个人与工作知识库边界 [[A01|个人信息管理]]\n\t- 风险提示：注意同步边界\n\t- 原话：需要考虑一下隔离\n\t- DONE 🤖 修复启动聚焦 ^agy-focus-' + expectedShort),
+    '迁移后的会话子块应挂在原普通子项之后且保持 DONE 状态与原 blockId'
+  );
+  assert.ok(!migratedBind.text.split('<!-- agent-deck:section:active:end -->')[0].includes('修复启动聚焦'), '原 ## AI 协同 中的自动块应被迁移清理');
+
+  // 2) 同一条目再次绑定同一会话应拒绝重复挂载
+  const dupBind = planChildSessionBind(
+    migratedBind.text,
+    migratedBind.parentLine,
+    { sid: testSid, agent: 'antigravity', title: '修复启动聚焦' }
+  );
+  assert.strictEqual(dupBind.ok, false);
+  assert.strictEqual(dupBind.duplicate, true);
+
+  // 3) 同一条目再挂第二个不同会话
+  const secondBind = planChildSessionBind(
+    migratedBind.text,
+    migratedBind.parentLine,
+    { sid: 'c0de0000-2222-4333-8444-555555555555', agent: 'codex', title: '补充端到端校验', state: 'idle' }
+  );
+  assert.strictEqual(secondBind.ok, true);
+  assert.strictEqual(secondBind.migrated, false);
+
+  // 4) 解析挂入双会话后的日注时间轴：保留普通子项顺序、识别 第N轮：、提取 boundSessions
+  const parsedNested = parseDailyJournalTimeline(secondBind.text, '06_日志/2026-11-29.md');
+  const entry = parsedNested.periods['上午'][0];
+  assert.strictEqual(entry.boundSessions.length, 2, '应识别出挂在同一条目下的 2 个绑定会话');
+  assert.strictEqual(entry.boundSessions[0].sid, testSid);
+  assert.strictEqual(entry.boundSessions[0].statusKw, 'DONE');
+  assert.strictEqual(entry.boundSessions[1].agent, 'codex');
+  assert.strictEqual(entry.childrenMeta.hasStructuredGroups, true);
+  assert.strictEqual(entry.childrenMeta.groups[0].type, 'plain', '原有普通子项应保持在最前');
+  assert.strictEqual(entry.childrenMeta.groups[1].type, 'session');
+  assert.strictEqual(entry.childrenMeta.groups[1].turnItems.length, 2, '❓ 第1轮 与 第1轮：回复行应成对识别为 turn');
+
+  // 5) 兼容历史直接绑定格式（🔗 直接位于母块下，如 2026-11-26.md）
+  const legacyDirectTl = parseDailyJournalTimeline(
+    '## 晚上\n- DONE **20:18** 主页书签同步\n\t- 🔗 [Antigravity：打开此会话](antigravity://open) `effa1bec-4f3a-430a-a177-60c387bdc745`\n\t- ⏱ 20:18–20:28 · 共 10m',
+    '06_日志/2026-11-26.md'
+  );
+  assert.strictEqual(legacyDirectTl.periods['晚上'][0].boundSessions.length, 1);
+  assert.strictEqual(legacyDirectTl.periods['晚上'][0].boundSessions[0].sid, 'effa1bec-4f3a-430a-a177-60c387bdc745');
+  assert.strictEqual(legacyDirectTl.periods['晚上'][0].boundSessions[0].statusKw, 'DONE');
   assert.deepStrictEqual(
     detectStartupConflicts({
       plugins: {
@@ -2162,6 +2266,156 @@ async function testBundledPluginAndScrollPreservation() {
   );
   await rootHome.view.onClose();
   rootOnlyPlugin.onunload();
+
+  // 10) 日注时间轴拖拽绑定 Agent Deck 会话（未打开日注文件写入 + 已打开编辑视图原生委派 + 胶囊点击 + 实时状态刷新）
+  const adToday = new Date();
+  const adPad = (n) => String(n).padStart(2, '0');
+  const adTodayYmd = `${adToday.getFullYear()}-${adPad(adToday.getMonth() + 1)}-${adPad(adToday.getDate())}`;
+  const adDailyPath = `06_日志/${adTodayYmd}.md`;
+  const adSid = '11111111-2222-4333-8444-555555555555';
+  const adSidNative = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+  const adApp = createMockApp(
+    {
+      [adDailyPath]: [
+        '## 上午',
+        '- [I] **10:30** 验证工作台拖拽绑定会话',
+        '\t- 原话：拖拽后不应修改这行原文',
+        '- [I] **11:00** 第二条日注用于原生视图测试',
+      ].join('\n'),
+    },
+    mockDoc
+  );
+
+  const openedSessions = [];
+  const openedConversations = [];
+  const nativeBindCalls = [];
+  const markBoundCalls = [];
+  let journalSyncRuns = 0;
+  let refreshUICalls = 0;
+  let liveSessionState = 'run';
+  let openSourceView = null;
+
+  const mockAgentDeck = {
+    settings: {
+      dayCutoff: 0,
+      recordRules: { showTimeRange: false, titleMax: 22 },
+      taskBindings: {},
+      autoLogState: {},
+    },
+    usage: {
+      meta: new Map([
+        [adSid, { sid: adSid, agent: 'antigravity', title: '拖拽绑定会话', app: '' }],
+        [adSidNative, { sid: adSidNative, agent: 'codex', title: '原生编辑器绑定', app: '' }],
+      ]),
+      summary: () => ({ list: [] }),
+    },
+    liveSessions: () => [
+      { sid: adSid, agent: 'antigravity', state: liveSessionState, title: '拖拽绑定会话' },
+    ],
+    sourceViewForPath: (p) => (openSourceView && openSourceView.file?.path === p ? openSourceView : null),
+    bindSessionAt: async (cm, line, data, opts) => {
+      nativeBindCalls.push({ cm, line, data, opts });
+    },
+    taskBlockId: async (sid) => `agy-drop-${sid.slice(0, 8)}`,
+    markBound: (sid, blockId, key) => {
+      markBoundCalls.push({ sid, blockId, key });
+    },
+    saveSettings: async () => {},
+    refreshUI: () => {
+      refreshUICalls++;
+    },
+    journalSync: {
+      run: async () => {
+        journalSyncRuns++;
+      },
+    },
+    openSession: (agent, sid, appName, sess) => {
+      openedSessions.push({ agent, sid, appName, sess });
+    },
+    openConversation: (sess) => {
+      openedConversations.push(sess);
+    },
+  };
+  adApp.plugins.enabledPlugins.add('agent-deck');
+  adApp.plugins.plugins['agent-deck'] = mockAgentDeck;
+
+  const adPlugin = new WellshomePlugin(adApp, { id: 'wellshome' });
+  adPlugin.loadData = async () => ({});
+  await adPlugin.onload();
+  const adLeaf = await adPlugin.activateView();
+  const adView = adLeaf.view;
+  await new Promise((r) => setTimeout(r, 25));
+
+  const adMorningBtn = adView.scrollEl.querySelectorAll('.ch-period-btn').find((b) => b.textContent.includes('上午'));
+  if (adMorningBtn) adMorningBtn.click();
+  const firstCard = adView.scrollEl.querySelectorAll('.ch-tl-card')[0];
+  assert.ok(firstCard, '应渲染出日注时间轴卡片');
+  const makeSessionDragEvent = (type, payload) => ({
+    type,
+    dataTransfer: {
+      types: ['application/x-agent-deck-session'],
+      dropEffect: 'none',
+      getData: (mime) => (mime === 'application/x-agent-deck-session' ? JSON.stringify(payload) : ''),
+    },
+  });
+
+  // 10a) dragover 高亮与 drop 写入（日注未打开）
+  firstCard.dispatchEvent(makeSessionDragEvent('dragover', { sid: adSid, agent: 'antigravity', title: '拖拽绑定会话', state: 'run' }));
+  assert.ok(firstCard.classList.contains('is-session-drop-target'), 'dragover 应标记为可放置目标');
+  firstCard.dispatchEvent(makeSessionDragEvent('drop', { sid: adSid, agent: 'antigravity', title: '拖拽绑定会话', state: 'run' }));
+  await new Promise((r) => setTimeout(r, 40));
+
+  const writtenDaily = await adApp.vault.read(adApp.vault.getAbstractFileByPath(adDailyPath));
+  assert.ok(writtenDaily.includes('- [I] **10:30** 验证工作台拖拽绑定会话\n\t- 原话：拖拽后不应修改这行原文\n\t- DOING 🤖 拖拽绑定会话 ^agy-drop-11111111'), '未打开日注时应以子块写入文件且保留母块与原话');
+  assert.strictEqual(mockAgentDeck.settings.taskBindings[adSid]?.blockId, 'agy-drop-11111111');
+  assert.strictEqual(markBoundCalls.length, 1);
+  assert.ok(refreshUICalls >= 1);
+
+  // 10b) 胶囊渲染与点击跳转（无多余对话预览按钮）
+  const updatedFirstCard = adView.scrollEl.querySelectorAll('.ch-tl-card')[0];
+  const pillMain = updatedFirstCard.querySelector('.ch-tl-session-main');
+  const pillConv = updatedFirstCard.querySelector('.ch-tl-session-conv-btn');
+  assert.ok(pillMain, '绑定后日注卡片上应渲染会话胶囊');
+  assert.strictEqual(pillConv, null, '不应渲染对话预览按钮 .ch-tl-session-conv-btn');
+  assert.ok(pillMain.textContent.includes('运行中'), '胶囊应显示实时状态 运行中');
+  pillMain.click();
+  assert.strictEqual(openedSessions.length, 1);
+  assert.strictEqual(openedSessions[0].sid, adSid);
+  assert.strictEqual(openedConversations.length, 0);
+
+  // 10c) 展开态分组：普通子项在前，会话子块分组在后
+  const foldBar = updatedFirstCard.querySelector('.ch-tl-fold-bar');
+  assert.ok(foldBar, '应存在折叠条');
+  foldBar.click();
+  const expandedFirstCard = adView.scrollEl.querySelectorAll('.ch-tl-card')[0];
+  const childRows = expandedFirstCard.querySelectorAll('.ch-tl-children .ch-tl-child-row');
+  assert.ok(childRows[0]?.textContent.includes('原话：拖拽后不应修改这行原文'), '展开后母块原有子项应在前面');
+  assert.ok(expandedFirstCard.querySelector('.ch-tl-session-group'), '展开后应渲染结构化会话分组 .ch-tl-session-group');
+
+  // 10d) 拖拽中跳过 sessions-changed 重绘；非拖拽期实时刷新状态
+  liveSessionState = 'wait';
+  mockDoc.body.classList.add('ad-dragging-session');
+  adApp.workspace.trigger('agent-deck:sessions-changed');
+  await new Promise((r) => setTimeout(r, 220));
+  assert.ok(adView.scrollEl.querySelector('.ch-tl-session-main').textContent.includes('运行中'), '拖拽中不应销毁并重建 DOM');
+  mockDoc.body.classList.remove('ad-dragging-session');
+  adApp.workspace.trigger('agent-deck:sessions-changed');
+  await new Promise((r) => setTimeout(r, 220));
+  assert.ok(adView.scrollEl.querySelector('.ch-tl-session-main').textContent.includes('等你'), 'sessions-changed 应实时刷新胶囊状态为 等你');
+
+  // 10e) 日注已在编辑模式打开时，直接委派给 Agent Deck 原生 bindSessionAt
+  const mockCm = { id: 'cm-mock' };
+  openSourceView = { file: { path: adDailyPath }, editor: { cm: mockCm, getValue: () => writtenDaily } };
+  const secondCard = adView.scrollEl.querySelectorAll('.ch-tl-card')[1];
+  secondCard.dispatchEvent(makeSessionDragEvent('drop', { sid: adSidNative, agent: 'codex', title: '原生编辑器绑定', state: 'idle' }));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(nativeBindCalls.length, 1, '已打开编辑模式日注时应直接调用 Agent Deck 原生 bindSessionAt');
+  assert.deepStrictEqual(nativeBindCalls[0].opts, { below: false, direct: false });
+
+  await adView.onClose();
+  adPlugin.onunload();
+  assert.ok(journalSyncRuns >= 0);
 }
 
 async function main() {

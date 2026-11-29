@@ -80,29 +80,70 @@ class WellshomePlugin extends Plugin {
     }
   }
 
-  isRootEmptyLeaf(leaf) {
+  isRootLeaf(leaf) {
     if (!leaf) return false;
     const root = this.app.workspace.rootSplit;
-    if (root && typeof leaf.getRoot === 'function' && leaf.getRoot() !== root) {
-      return false;
+    if (root && typeof leaf.getRoot === 'function') {
+      return leaf.getRoot() === root;
     }
+    return true;
+  }
+
+  isRootEmptyLeaf(leaf) {
+    if (!this.isRootLeaf(leaf)) return false;
     const viewType = leaf.view && typeof leaf.view.getViewType === 'function' ? leaf.view.getViewType() : '';
     return viewType === 'empty';
   }
 
   getRootLeaves() {
-    const root = this.app.workspace.rootSplit;
     const leaves = [];
     if (typeof this.app.workspace.iterateRootLeaves === 'function') {
       this.app.workspace.iterateRootLeaves((leaf) => leaves.push(leaf));
     } else if (typeof this.app.workspace.iterateAllLeaves === 'function') {
       this.app.workspace.iterateAllLeaves((leaf) => {
-        if (!root || (typeof leaf.getRoot === 'function' && leaf.getRoot() === root)) {
+        if (this.isRootLeaf(leaf)) {
           leaves.push(leaf);
         }
       });
     }
     return leaves;
+  }
+
+  getRootHomeLeaves() {
+    const matched = [];
+    const seen = new Set();
+    const pushIfRootHome = (leaf) => {
+      if (!leaf || seen.has(leaf) || !this.isRootLeaf(leaf)) return;
+      const stateType = typeof leaf.getViewState === 'function' ? leaf.getViewState()?.type : '';
+      const viewType = leaf.view && typeof leaf.view.getViewType === 'function' ? leaf.view.getViewType() : '';
+      if (stateType === VIEW_TYPE || viewType === VIEW_TYPE) {
+        seen.add(leaf);
+        matched.push(leaf);
+      }
+    };
+
+    const byType = this.app.workspace.getLeavesOfType ? this.app.workspace.getLeavesOfType(VIEW_TYPE) : [];
+    for (const leaf of byType || []) {
+      if (this.isRootLeaf(leaf) && !seen.has(leaf)) {
+        seen.add(leaf);
+        matched.push(leaf);
+      }
+    }
+    for (const leaf of this.getRootLeaves()) {
+      pushIfRootHome(leaf);
+    }
+    return matched;
+  }
+
+  async focusLeaf(leaf) {
+    if (!leaf) return null;
+    if (typeof this.app.workspace.revealLeaf === 'function') {
+      await this.app.workspace.revealLeaf(leaf);
+    }
+    if (typeof this.app.workspace.setActiveLeaf === 'function') {
+      this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    }
+    return leaf;
   }
 
   async activateView(targetLeaf) {
@@ -111,17 +152,15 @@ class WellshomePlugin extends Plugin {
     this.isOpeningHome = true;
     this.openingPromise = (async () => {
       try {
-        const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
-        if (existing && existing.length > 0) {
-          this.app.workspace.revealLeaf?.(existing[0]);
-          return existing[0];
+        const existingRoot = this.getRootHomeLeaves();
+        if (existingRoot.length > 0) {
+          return await this.focusLeaf(existingRoot[0]);
         }
 
         const leaf = targetLeaf || this.app.workspace.getLeaf('tab');
         if (!leaf) return null;
         await leaf.setViewState({ type: VIEW_TYPE, active: true });
-        this.app.workspace.revealLeaf?.(leaf);
-        return leaf;
+        return await this.focusLeaf(leaf);
       } finally {
         this.isOpeningHome = false;
         this.openingPromise = null;
@@ -199,8 +238,11 @@ class WellshomePlugin extends Plugin {
   }
 
   async openStartupHomepage() {
-    const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
-    if (existing && existing.length > 0) return;
+    const existingRoot = this.getRootHomeLeaves();
+    if (existingRoot.length > 0) {
+      await this.activateView();
+      return;
+    }
 
     const rootLeaves = this.getRootLeaves();
     const emptyLeaf = rootLeaves.find((l) => this.isRootEmptyLeaf(l));

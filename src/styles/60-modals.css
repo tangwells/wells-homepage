@@ -130,3 +130,30 @@
   text-align: center;
   padding: 14px 8px;
 }
+
+.ch-startup-conflict-box {
+  margin: 6px 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border-hover, rgba(217, 119, 6, 0.35));
+  background: var(--background-secondary, rgba(217, 119, 6, 0.08));
+  color: var(--text-normal);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ch-startup-conflict-title {
+  font-weight: 600;
+  color: var(--text-warning, var(--text-accent));
+  margin-bottom: 4px;
+}
+
+.ch-startup-conflict-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.ch-startup-conflict-item {
+  margin: 2px 0;
+  color: var(--text-muted);
+}

@@ -2,6 +2,7 @@
 
 const { PluginSettingTab, Setting } = require('obsidian');
 const { DEFAULT_SETTINGS } = require('../constants');
+const { detectStartupConflicts } = require('../services/startup-conflicts');
 
 class WellshomeSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
@@ -19,12 +20,28 @@ class WellshomeSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('启动时打开工作台')
-      .setDesc('Obsidian 启动完成且工作区尚未打开工作台时自动打开主页')
+      .setDesc('Obsidian 启动完成后自动打开工作台；若工作台已在后台标签打开，也会切回前台聚焦（保留其他标签页）')
       .addToggle((toggle) =>
         toggle.setValue(Boolean(this.plugin.settings.openOnStartup)).onChange((value) => {
           this.plugin.updateSettings({ openOnStartup: value });
+          this.display();
         })
       );
+
+    if (this.plugin.settings.openOnStartup) {
+      const conflicts = detectStartupConflicts(this.app);
+      if (conflicts.length > 0) {
+        const box = containerEl.createEl('div', { cls: 'ch-startup-conflict-box' });
+        box.createEl('div', { cls: 'ch-startup-conflict-title', text: '检测到可能抢占启动页的插件配置' });
+        const ul = box.createEl('ul', { cls: 'ch-startup-conflict-list' });
+        for (const c of conflicts) {
+          ul.createEl('li', {
+            cls: 'ch-startup-conflict-item',
+            text: `${c.pluginName}（${c.settingLabel}）：${c.reason}`,
+          });
+        }
+      }
+    }
 
     new Setting(containerEl)
       .setName('关闭最后一个标签页时打开工作台')

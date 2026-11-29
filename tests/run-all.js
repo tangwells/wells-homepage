@@ -1115,6 +1115,59 @@ function testParsersAndUtils() {
     { status: 'cancel', name: '考研', aliases: ['#Project/考研'] },
   ]);
   assert.deepStrictEqual(Array.from(doingLabels).sort(), ['PMP 考试', 'PMP考试']);
+
+  // 启动冲突检测纯函数
+  const { detectStartupConflicts } = require('../src/services/startup-conflicts');
+  assert.deepStrictEqual(detectStartupConflicts({}), [], '空环境不应报启动冲突');
+  assert.deepStrictEqual(
+    detectStartupConflicts({
+      plugins: {
+        enabledPlugins: new Set(['nautilus-spiral', 'components']),
+        plugins: {
+          'nautilus-spiral': { settings: { openTodayOnStartup: false } },
+          components: { settings: { homepage: { showOnStartup: false, path: 'Home.md' } } },
+        },
+      },
+      internalPlugins: {
+        plugins: {
+          'daily-notes': { enabled: false, instance: { options: { autorun: true } } },
+        },
+      },
+    }),
+    [],
+    '冲突开关关闭或核心插件未启用时不应误报'
+  );
+  assert.deepStrictEqual(
+    detectStartupConflicts({
+      plugins: {
+        enabledPlugins: new Set(['nautilus-spiral', 'components']),
+        plugins: {
+          'nautilus-spiral': { settings: {} }, // openTodayOnStartup 默认视为 true
+          components: { settings: { homepage: { showOnStartup: true, path: '  ', mobilePath: 'Mobile.md' } } },
+        },
+      },
+      internalPlugins: {
+        plugins: {
+          'daily-notes': { enabled: true, instance: { options: { autorun: true } } },
+        },
+      },
+    }).map((c) => c.id),
+    ['nautilus-spiral', 'daily-notes', 'components'],
+    '应准确识别 Nautilus Spiral、daily-notes 与 Components 的启动冲突'
+  );
+  assert.deepStrictEqual(
+    detectStartupConflicts({
+      plugins: {
+        enabledPlugins: new Set(['wellshome']),
+        plugins: {
+          'nautilus-spiral': { settings: { openTodayOnStartup: true } },
+          components: { settings: { homepage: { showOnStartup: true, path: '' } } },
+        },
+      },
+    }),
+    [],
+    '未启用插件与空路径 homepage 不应报冲突'
+  );
 }
 
 // ======================== 2. 增量缓存 VaultDataStore 测试 ========================
@@ -1886,7 +1939,7 @@ async function testBundledPluginAndScrollPreservation() {
   app.workspace.trigger('layout-change');
   assert.strictEqual(view.contentEl.querySelector('.ch-bm-disabled'), null, '重新启用后应自动恢复书签列表');
 
-  // 6.5) 设置页、设置弹窗品牌标题与 open-settings 命令回退
+  // 6.5) 设置页、设置弹窗品牌标题、冲突提示与 open-settings 命令回退
   const settingTab = plugin._settingTabs[0];
   settingTab.display();
   assert.strictEqual(
@@ -1894,6 +1947,29 @@ async function testBundledPluginAndScrollPreservation() {
     'Wellshome 工作台设置',
     '设置页标题应为 Wellshome 工作台设置'
   );
+  assert.strictEqual(
+    settingTab.containerEl.querySelector('.ch-startup-conflict-box'),
+    null,
+    '无外部启动冲突时不应渲染冲突提示框'
+  );
+
+  app.plugins.enabledPlugins.add('nautilus-spiral');
+  app.plugins.plugins['nautilus-spiral'] = { settings: { openTodayOnStartup: true } };
+  settingTab.display();
+  const conflictBox = settingTab.containerEl.querySelector('.ch-startup-conflict-box');
+  assert.ok(conflictBox, '存在外部启动冲突且开启启动主页时应渲染冲突提示框');
+  assert.ok(conflictBox.textContent.includes('Nautilus Spiral'), '冲突提示框应包含具体插件名');
+
+  plugin.settings.openOnStartup = false;
+  settingTab.display();
+  assert.strictEqual(
+    settingTab.containerEl.querySelector('.ch-startup-conflict-box'),
+    null,
+    '关闭启动时打开工作台后不应渲染冲突提示框'
+  );
+  plugin.settings.openOnStartup = true;
+  app.plugins.enabledPlugins.delete('nautilus-spiral');
+  delete app.plugins.plugins['nautilus-spiral'];
 
   view.openSettings();
   const settingsModal = mockDoc.body.querySelector('.ch-modal');
@@ -1988,6 +2064,104 @@ async function testBundledPluginAndScrollPreservation() {
   openSettingsCmd.callback();
   assert.deepStrictEqual(settingCalls, ['open', 'tab:wellshome'], 'open-settings 回退应打开 wellshome 设置页');
   legacyPlugin.onunload();
+
+  // 9) 启动时工作台已在后台标签（含延迟视图）或仅存在于非主编辑区时的聚焦行为
+  const focusApp = createMockApp({ '06_日志/2026-11-29.md': '# 2026-11-29\n' }, mockDoc);
+  const sidebarSplit = { id: 'left' };
+  const focusLeaves = [];
+  const revealCalls = [];
+  const activeLeafCalls = [];
+  let focusNewTabCount = 0;
+
+  function makeFocusLeaf(initialType, split = focusApp.workspace.rootSplit, viewReady = true) {
+    const leafObj = {
+      app: focusApp,
+      view: viewReady ? { getViewType: () => leafObj._state.type } : { getViewType: () => 'deferred' },
+      _state: { type: initialType, state: {} },
+      _detached: false,
+      getRoot: () => split,
+      getViewState: () => ({ ...leafObj._state }),
+      updateHeader: () => {},
+      setViewState: async (next) => {
+        leafObj._state = { ...next };
+        const creator = focusApp._viewCreators.get(next.type);
+        if (creator) {
+          leafObj.view = creator(leafObj);
+          if (leafObj.view.onOpen) await leafObj.view.onOpen();
+        }
+      },
+      detach: () => {
+        leafObj._detached = true;
+        const idx = focusLeaves.indexOf(leafObj);
+        if (idx >= 0) focusLeaves.splice(idx, 1);
+      },
+    };
+    focusLeaves.push(leafObj);
+    return leafObj;
+  }
+
+  // 9a) 主编辑区已有延迟态工作台后台标签 + 激活中的日注标签 -> 切回工作台并保留日注标签
+  const bgHomeLeaf = makeFocusLeaf('wellshome-view', focusApp.workspace.rootSplit, false);
+  const fgDailyLeaf = makeFocusLeaf('markdown', focusApp.workspace.rootSplit, true);
+  focusApp.workspace.getLeavesOfType = (type) =>
+    focusLeaves.filter((l) => l.view && l.view.getViewType && l.view.getViewType() === type);
+  focusApp.workspace.iterateRootLeaves = (cb) => {
+    for (const l of focusLeaves.slice()) {
+      if (l.getRoot() === focusApp.workspace.rootSplit) cb(l);
+    }
+  };
+  focusApp.workspace.getLeaf = () => {
+    focusNewTabCount++;
+    return makeFocusLeaf('empty', focusApp.workspace.rootSplit, true);
+  };
+  focusApp.workspace.revealLeaf = async (leaf) => {
+    revealCalls.push(leaf);
+  };
+  focusApp.workspace.setActiveLeaf = (leaf, opts) => {
+    activeLeafCalls.push({ leaf, opts });
+  };
+
+  const focusPlugin = new WellshomePlugin(focusApp, { id: 'wellshome' });
+  focusPlugin.loadData = async () => ({ openOnStartup: true });
+  await focusPlugin.onload();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.strictEqual(focusNewTabCount, 0, '主编辑区已有工作台后台标签时不得新建标签');
+  assert.strictEqual(fgDailyLeaf._detached, false, '切回工作台时应保留其他已打开的标签页');
+  assert.ok(revealCalls.includes(bgHomeLeaf), '应调用 revealLeaf 切回后台工作台标签');
+  assert.deepStrictEqual(
+    activeLeafCalls[activeLeafCalls.length - 1],
+    { leaf: bgHomeLeaf, opts: { focus: true } },
+    '应调用 setActiveLeaf(..., { focus: true }) 聚焦工作台标签'
+  );
+  focusPlugin.onunload();
+
+  // 9b) 仅非主编辑区存在工作台标签，主编辑区无工作台 -> 在主编辑区新建并聚焦
+  focusLeaves.length = 0;
+  revealCalls.length = 0;
+  activeLeafCalls.length = 0;
+  focusNewTabCount = 0;
+  makeFocusLeaf('wellshome-view', sidebarSplit, true);
+  makeFocusLeaf('markdown', focusApp.workspace.rootSplit, true);
+
+  const rootOnlyPlugin = new WellshomePlugin(focusApp, { id: 'wellshome' });
+  rootOnlyPlugin.loadData = async () => ({ openOnStartup: true });
+  await rootOnlyPlugin.onload();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.strictEqual(focusNewTabCount, 1, '主编辑区无工作台时应在主编辑区打开新标签');
+  const rootHome = focusLeaves.find(
+    (l) => l.getRoot() === focusApp.workspace.rootSplit && l.view?.getViewType?.() === 'wellshome-view'
+  );
+  assert.ok(rootHome, '应在主编辑区创建 wellshome-view 标签');
+  assert.ok(revealCalls.includes(rootHome), '应 reveal 新建的主编辑区工作台标签');
+  assert.deepStrictEqual(
+    activeLeafCalls[activeLeafCalls.length - 1],
+    { leaf: rootHome, opts: { focus: true } },
+    '应聚焦新建的主编辑区工作台标签'
+  );
+  await rootHome.view.onClose();
+  rootOnlyPlugin.onunload();
 }
 
 async function main() {

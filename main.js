@@ -144,29 +144,70 @@ class WellshomePlugin extends Plugin {
     }
   }
 
-  isRootEmptyLeaf(leaf) {
+  isRootLeaf(leaf) {
     if (!leaf) return false;
     const root = this.app.workspace.rootSplit;
-    if (root && typeof leaf.getRoot === 'function' && leaf.getRoot() !== root) {
-      return false;
+    if (root && typeof leaf.getRoot === 'function') {
+      return leaf.getRoot() === root;
     }
+    return true;
+  }
+
+  isRootEmptyLeaf(leaf) {
+    if (!this.isRootLeaf(leaf)) return false;
     const viewType = leaf.view && typeof leaf.view.getViewType === 'function' ? leaf.view.getViewType() : '';
     return viewType === 'empty';
   }
 
   getRootLeaves() {
-    const root = this.app.workspace.rootSplit;
     const leaves = [];
     if (typeof this.app.workspace.iterateRootLeaves === 'function') {
       this.app.workspace.iterateRootLeaves((leaf) => leaves.push(leaf));
     } else if (typeof this.app.workspace.iterateAllLeaves === 'function') {
       this.app.workspace.iterateAllLeaves((leaf) => {
-        if (!root || (typeof leaf.getRoot === 'function' && leaf.getRoot() === root)) {
+        if (this.isRootLeaf(leaf)) {
           leaves.push(leaf);
         }
       });
     }
     return leaves;
+  }
+
+  getRootHomeLeaves() {
+    const matched = [];
+    const seen = new Set();
+    const pushIfRootHome = (leaf) => {
+      if (!leaf || seen.has(leaf) || !this.isRootLeaf(leaf)) return;
+      const stateType = typeof leaf.getViewState === 'function' ? leaf.getViewState()?.type : '';
+      const viewType = leaf.view && typeof leaf.view.getViewType === 'function' ? leaf.view.getViewType() : '';
+      if (stateType === VIEW_TYPE || viewType === VIEW_TYPE) {
+        seen.add(leaf);
+        matched.push(leaf);
+      }
+    };
+
+    const byType = this.app.workspace.getLeavesOfType ? this.app.workspace.getLeavesOfType(VIEW_TYPE) : [];
+    for (const leaf of byType || []) {
+      if (this.isRootLeaf(leaf) && !seen.has(leaf)) {
+        seen.add(leaf);
+        matched.push(leaf);
+      }
+    }
+    for (const leaf of this.getRootLeaves()) {
+      pushIfRootHome(leaf);
+    }
+    return matched;
+  }
+
+  async focusLeaf(leaf) {
+    if (!leaf) return null;
+    if (typeof this.app.workspace.revealLeaf === 'function') {
+      await this.app.workspace.revealLeaf(leaf);
+    }
+    if (typeof this.app.workspace.setActiveLeaf === 'function') {
+      this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    }
+    return leaf;
   }
 
   async activateView(targetLeaf) {
@@ -175,17 +216,15 @@ class WellshomePlugin extends Plugin {
     this.isOpeningHome = true;
     this.openingPromise = (async () => {
       try {
-        const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
-        if (existing && existing.length > 0) {
-          this.app.workspace.revealLeaf?.(existing[0]);
-          return existing[0];
+        const existingRoot = this.getRootHomeLeaves();
+        if (existingRoot.length > 0) {
+          return await this.focusLeaf(existingRoot[0]);
         }
 
         const leaf = targetLeaf || this.app.workspace.getLeaf('tab');
         if (!leaf) return null;
         await leaf.setViewState({ type: VIEW_TYPE, active: true });
-        this.app.workspace.revealLeaf?.(leaf);
-        return leaf;
+        return await this.focusLeaf(leaf);
       } finally {
         this.isOpeningHome = false;
         this.openingPromise = null;
@@ -263,8 +302,11 @@ class WellshomePlugin extends Plugin {
   }
 
   async openStartupHomepage() {
-    const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
-    if (existing && existing.length > 0) return;
+    const existingRoot = this.getRootHomeLeaves();
+    if (existingRoot.length > 0) {
+      await this.activateView();
+      return;
+    }
 
     const rootLeaves = this.getRootLeaves();
     const emptyLeaf = rootLeaves.find((l) => this.isRootEmptyLeaf(l));
@@ -3698,6 +3740,84 @@ module.exports = {
 };
 
   },
+  "./services/startup-conflicts.js": function (require, module, exports) {
+'use strict';
+
+/**
+ * 获取已启用的社区插件实例；未安装或未启用时返回 null。
+ */
+function getEnabledCommunityPlugin(app, pluginId) {
+  const plugins = app?.plugins;
+  if (!plugins) return null;
+  const enabled = plugins.enabledPlugins;
+  if (enabled && typeof enabled.has === 'function' && enabled.size > 0 && !enabled.has(pluginId)) {
+    return null;
+  }
+  return (typeof plugins.getPlugin === 'function' ? plugins.getPlugin(pluginId) : null) || plugins.plugins?.[pluginId] || null;
+}
+
+/**
+ * 检测可能与 Wellshome「启动时打开工作台」冲突的外部或核心插件配置。
+ */
+function detectStartupConflicts(app) {
+  const conflicts = [];
+
+  const naut = getEnabledCommunityPlugin(app, 'nautilus-spiral');
+  if (naut && naut.settings?.openTodayOnStartup !== false) {
+    conflicts.push({
+      id: 'nautilus-spiral',
+      pluginName: 'Nautilus Spiral（螺旋日程）',
+      settingLabel: '状态栏、音效与启动 → 启动时打开今天的日记',
+      reason: '启动 600ms 后会用今日日注覆盖或抢占工作台焦点，建议关闭。',
+    });
+  }
+
+  const dailyEntry =
+    app?.internalPlugins?.getPluginById?.('daily-notes') ||
+    app?.internalPlugins?.plugins?.['daily-notes'] ||
+    null;
+  let dailyAutorun = false;
+  if (dailyEntry) {
+    dailyAutorun =
+      dailyEntry.enabled === true &&
+      (dailyEntry.instance?.options?.autorun === true || dailyEntry.options?.autorun === true);
+  } else {
+    const dailyInst = app?.internalPlugins?.getEnabledPluginById?.('daily-notes');
+    dailyAutorun = dailyInst?.options?.autorun === true;
+  }
+  if (dailyAutorun) {
+    conflicts.push({
+      id: 'daily-notes',
+      pluginName: 'Obsidian 核心插件「日记」',
+      settingLabel: '日记 → 启动时打开日记',
+      reason: '启动时会自动打开今日日注并抢占工作台焦点，建议关闭。',
+    });
+  }
+
+  const comp = getEnabledCommunityPlugin(app, 'components');
+  const hp = comp?.settings?.homepage;
+  const hasHomepagePath = Boolean(
+    (typeof hp?.path === 'string' && hp.path.trim()) ||
+      (typeof hp?.mobilePath === 'string' && hp.mobilePath.trim())
+  );
+  if (hp?.showOnStartup === true && hasHomepagePath) {
+    conflicts.push({
+      id: 'components',
+      pluginName: 'Components',
+      settingLabel: 'Homepage → 启动时打开主页',
+      reason: '与 Wellshome 启动主页冲突，建议关闭。',
+    });
+  }
+
+  return conflicts;
+}
+
+module.exports = {
+  getEnabledCommunityPlugin,
+  detectStartupConflicts,
+};
+
+  },
   "./services/vault-adapter.js": function (require, module, exports) {
 'use strict';
 
@@ -6387,6 +6507,7 @@ module.exports = {
 
 const { PluginSettingTab, Setting } = require('obsidian');
 const { DEFAULT_SETTINGS } = require('../constants');
+const { detectStartupConflicts } = require('../services/startup-conflicts');
 
 class WellshomeSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
@@ -6404,12 +6525,28 @@ class WellshomeSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('启动时打开工作台')
-      .setDesc('Obsidian 启动完成且工作区尚未打开工作台时自动打开主页')
+      .setDesc('Obsidian 启动完成后自动打开工作台；若工作台已在后台标签打开，也会切回前台聚焦（保留其他标签页）')
       .addToggle((toggle) =>
         toggle.setValue(Boolean(this.plugin.settings.openOnStartup)).onChange((value) => {
           this.plugin.updateSettings({ openOnStartup: value });
+          this.display();
         })
       );
+
+    if (this.plugin.settings.openOnStartup) {
+      const conflicts = detectStartupConflicts(this.app);
+      if (conflicts.length > 0) {
+        const box = containerEl.createEl('div', { cls: 'ch-startup-conflict-box' });
+        box.createEl('div', { cls: 'ch-startup-conflict-title', text: '检测到可能抢占启动页的插件配置' });
+        const ul = box.createEl('ul', { cls: 'ch-startup-conflict-list' });
+        for (const c of conflicts) {
+          ul.createEl('li', {
+            cls: 'ch-startup-conflict-item',
+            text: `${c.pluginName}（${c.settingLabel}）：${c.reason}`,
+          });
+        }
+      }
+    }
 
     new Setting(containerEl)
       .setName('关闭最后一个标签页时打开工作台')

@@ -460,6 +460,18 @@ function createStickyHeaderSection({
       );
       actions.appendChild(spiralBtn);
 
+      const copyBlockBtn = el('button', 'ch-spiral-mini-btn');
+      copyBlockBtn.title = `复制 ${state.journalDate} 的螺旋图代码块,粘贴到任意笔记即可嵌入`;
+      setIconSafe(obsidian, copyBlockBtn, 'copy', '⧉');
+      copyBlockBtn.addEventListener('click', async () => {
+        const block = '```wellshome-spiral\ndate: ' + state.journalDate + '\n```\n';
+        try {
+          await navigator.clipboard.writeText(block);
+          new obsidian.Notice('已复制螺旋图代码块');
+        } catch (_e) {}
+      });
+      actions.appendChild(copyBlockBtn);
+
       const foldBtn = el('button', 'ch-spiral-mini-btn', '«');
       foldBtn.title = '收起螺旋日程图';
       foldBtn.addEventListener('click', () => {

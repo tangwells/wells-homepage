@@ -1,6 +1,8 @@
 'use strict';
 
-const { Plugin } = require('obsidian');
+const obsidian = require('obsidian');
+const { Plugin } = obsidian;
+const { registerSpiralBlock } = require('./services/spiral-block');
 const { VIEW_TYPE, LEGACY_VIEW_TYPE, PLUGIN_ID, DEFAULT_SETTINGS } = require('./constants');
 const { normalizeSettings } = require('./utils/settings');
 const { WellshomeView } = require('./view/wellshome-view');
@@ -45,6 +47,8 @@ class WellshomePlugin extends Plugin {
     });
 
     this.addSettingTab(new WellshomeSettingTab(this.app, this));
+
+    registerSpiralBlock(this, obsidian);
 
     this.app.workspace.onLayoutReady(() => {
       if (this.unloading) return;

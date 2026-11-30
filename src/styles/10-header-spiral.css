@@ -687,6 +687,18 @@
   display: none;
 }
 
+.ch-spiral-block {
+  max-width: 440px;
+  margin: 8px auto;
+}
+
+.ch-spiral-block-title {
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
 .ch-spiral-shell .naut-root {
   padding: 0;
   margin: 0;

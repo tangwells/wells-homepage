@@ -1112,6 +1112,14 @@ function testParsersAndUtils() {
   // 螺旋图 offset
   assert.strictEqual(computeSpiralOffset({ today: () => ({ format: () => '2026-11-26' }) }, '2026-11-24'), -2);
 
+  const { resolveSpiralBlockDate } = require('../src/services/spiral-block');
+  assert.strictEqual(resolveSpiralBlockDate('date: 2026-11-30', 'a.md', '2026-12-01'), '2026-11-30');
+  assert.strictEqual(resolveSpiralBlockDate('yesterday', 'a.md', '2026-12-01'), '2026-11-30');
+  assert.strictEqual(resolveSpiralBlockDate('-3', 'a.md', '2026-12-01'), '2026-11-28');
+  assert.strictEqual(resolveSpiralBlockDate('', 'x/2026-10-05.md', '2026-12-01'), '2026-10-05');
+  assert.strictEqual(resolveSpiralBlockDate('', 'x/note.md', '2026-12-01'), '2026-12-01');
+  assert.strictEqual(resolveSpiralBlockDate('date: foo', 'x/note.md', '2026-12-01'), null);
+
   // 闪念项目筛选仅保留进行中的项目标签与名称
   const doingLabels = collectDoingProjectLabels([
     { status: 'doing', name: 'PMP 考试', aliases: ['#Project/PMP考试'] },

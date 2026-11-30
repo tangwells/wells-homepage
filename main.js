@@ -6367,6 +6367,8 @@ function createJournalCardSection({
 }) {
   const contentMdScope = createMarkdownRenderScope();
   let bindingInFlight = false;
+  // 时间线面板滚动位置：同一日期+时段内保留，切换后默认滚到最新（底部）
+  let savedPanelScroll = { key: '', top: 0 };
 
   function update() {
     const settings = getSettings();
@@ -6705,6 +6707,20 @@ function createJournalCardSection({
           }
 
           bodyMount.appendChild(panel);
+
+          const scrollKey = `${state.journalDate}|${state.journalPeriod}`;
+          const applyScroll = () => {
+            if (savedPanelScroll.key === scrollKey) panel.scrollTop = savedPanelScroll.top;
+            else panel.scrollTop = panel.scrollHeight;
+          };
+          applyScroll();
+          requestAnimationFrame(() => {
+            applyScroll();
+            savedPanelScroll = { key: scrollKey, top: panel.scrollTop };
+            panel.addEventListener('scroll', () => {
+              savedPanelScroll = { key: scrollKey, top: panel.scrollTop };
+            });
+          });
         });
       }
 

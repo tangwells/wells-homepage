@@ -91,6 +91,8 @@ class SpiralEmbedController {
     this.domAc = null;
     this.needsSync = false;
     this.renderedDuringUI = false;
+    this.refreshBridge = null;
+    this.refreshPlugin = null;
   }
 
   hasView() {
@@ -109,7 +111,33 @@ class SpiralEmbedController {
     return this.renderedDuringUI;
   }
 
+  bindPluginRefresh(plugin) {
+    if (!plugin || this.refreshPlugin === plugin) return;
+    this.unbindPluginRefresh();
+    const embeds = plugin.spiralEmbeds;
+    if (!embeds || typeof embeds.add !== 'function' || typeof embeds.delete !== 'function') return;
+    const bridge = {
+      render: () => this.scheduleRender({ force: true }),
+      unload: () => {
+        if (this.refreshBridge === bridge) this.unbindPluginRefresh();
+      },
+    };
+    embeds.add(bridge);
+    this.refreshBridge = bridge;
+    this.refreshPlugin = plugin;
+  }
+
+  unbindPluginRefresh() {
+    if (!this.refreshBridge) return;
+    try {
+      this.refreshPlugin?.spiralEmbeds?.delete?.(this.refreshBridge);
+    } catch (_e) {}
+    this.refreshBridge = null;
+    this.refreshPlugin = null;
+  }
+
   destroy() {
+    this.unbindPluginRefresh();
     if (this.bootRetryTimer) {
       clearTimeout(this.bootRetryTimer);
       this.bootRetryTimer = null;
@@ -144,10 +172,12 @@ class SpiralEmbedController {
     const pluginReady = Boolean(nautPlugin && typeof nautPlugin.today === 'function' && nautPlugin.settings);
 
     if (this.viewInst && this.pluginRef === nautPlugin && this.hostEl) {
+      this.bindPluginRefresh(nautPlugin);
       return { status: 'ready', hostEl: this.hostEl, view: this.viewInst, plugin: nautPlugin };
     }
 
     if (this.viewInst && this.pluginRef !== nautPlugin) {
+      this.unbindPluginRefresh();
       if (this.domAc) {
         try { this.domAc.abort(); } catch (_e) {}
         this.domAc = null;
@@ -193,6 +223,7 @@ class SpiralEmbedController {
         this.pluginRef = nautPlugin;
         this.lastOffset = null;
         this.bootRetryCount = 0;
+        this.bindPluginRefresh(nautPlugin);
         if (this.bootRetryTimer) {
           clearTimeout(this.bootRetryTimer);
           this.bootRetryTimer = null;

@@ -356,6 +356,7 @@ function createMockObsidianClasses() {
       this._ribbons = [];
       this._settingTabs = [];
       this._events = [];
+      this._codeBlockProcessors = new Map();
     }
     registerView(type, creator) {
       this._views.set(type, creator);
@@ -372,6 +373,9 @@ function createMockObsidianClasses() {
     }
     addSettingTab(tab) {
       this._settingTabs.push(tab);
+    }
+    registerMarkdownCodeBlockProcessor(lang, processor) {
+      this._codeBlockProcessors.set(lang, processor);
     }
     registerEvent(ref) {
       this._events.push(ref);
@@ -1344,6 +1348,106 @@ async function testIncrementalStore() {
   app._addOrUpdateFile('08_周志/2026W48.md', '# 2026W48', 1005);
   const dWeekly = await store.handleBatchChanges([{ type: 'create', path: '08_周志/2026W48.md' }]);
   assert.strictEqual(dWeekly.calendar, true, '自定义周志目录变更应触发 calendar dirty');
+}
+
+// ======================== 3. 螺旋番茄钟即时刷新回归测试 ========================
+
+async function testSpiralPomodoroRefresh() {
+  const { document: mockDoc } = createMockDOM();
+  global.document = mockDoc;
+  global.window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: global.setInterval.bind(global),
+    clearInterval: global.clearInterval.bind(global),
+  };
+
+  const { addDaysYMD } = require('../src/utils/date');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayYmd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const yesterdayYmd = addDaysYMD(todayYmd, -1);
+  const app = createMockApp({
+    [`06_日志/${yesterdayYmd}.md`]: '## 上午\n- [I] **09:00** 昨天\n',
+    [`06_日志/${todayYmd}.md`]: '## 今日执行\n- TODO 聚焦任务\n',
+  });
+
+  const spiralEmbeds = new Set();
+  const renders = [];
+  class FakeSpiralView {
+    render(opts = {}) {
+      renders.push(opts);
+      const root = this.containerEl.children[1];
+      root.replaceChildren();
+      if (this.plugin.settings.pomodoro?.active) {
+        const elapsed = mockDoc.createElement('path');
+        elapsed.className = 'naut-pomo-elapsed';
+        const reserved = mockDoc.createElement('path');
+        reserved.className = 'naut-pomo-plan';
+        root.appendChild(elapsed);
+        root.appendChild(reserved);
+      }
+      return Promise.resolve();
+    }
+
+    go() {
+      return Promise.resolve();
+    }
+
+    onClose() {}
+  }
+
+  const nautPlugin = {
+    settings: {
+      format: 'YYYY-MM-DD',
+      pomodoro: { active: null },
+    },
+    spiralEmbeds,
+    today: () => ({ format: () => todayYmd }),
+    refresh() {
+      for (const embed of this.spiralEmbeds) embed.render();
+    },
+    async startPomodoro() {
+      const start = Date.now();
+      this.settings.pomodoro.active = {
+        id: start,
+        dayKey: todayYmd,
+        start,
+        end: start + 25 * 60 * 1000,
+        minutes: 25,
+      };
+      this.refresh();
+      return this.settings.pomodoro.active;
+    },
+  };
+  app.plugins.enabledPlugins.add('nautilus-spiral');
+  app.plugins.plugins['nautilus-spiral'] = nautPlugin;
+  app.viewRegistry = {
+    viewByType: {
+      'nautilus-spiral': () => Object.create(FakeSpiralView.prototype),
+    },
+  };
+
+  const { SpiralEmbedController } = require('../src/services/spiral-embed');
+  const controller = new SpiralEmbedController(app, () => todayYmd, () => true);
+  const ensured = controller.ensure();
+  assert.strictEqual(ensured.status, 'ready', '测试夹具应能挂载螺旋视图');
+  controller.sync({ force: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const beforeStart = renders.length;
+  assert.ok(beforeStart > 0, '无活动番茄钟时应完成首轮螺旋渲染');
+  assert.strictEqual(ensured.hostEl.querySelector('.naut-pomo-elapsed'), null);
+
+  await nautPlugin.startPomodoro();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
+  assert.ok(renders.length > beforeStart, '番茄钟启动后螺旋视图应被即时重绘，而不是等到下一分钟');
+  assert.ok(ensured.hostEl.querySelector('.naut-pomo-elapsed'), '启动后应立即出现已专注实线');
+  assert.ok(ensured.hostEl.querySelector('.naut-pomo-plan'), '启动后应立即出现预订虚线');
+  assert.ok(Array.from(spiralEmbeds).every((embed) => typeof embed.unload === 'function'), '刷新桥应兼容 Nautilus Spiral 卸载遍历');
+
+  controller.destroy();
+  assert.strictEqual(spiralEmbeds.size, 0, '销毁嵌入式螺旋时应从 Nautilus Spiral 刷新集合解绑');
 }
 
 // ======================== 3. 打包产物加载与滚动位置保持测试 ========================
@@ -2428,11 +2532,13 @@ async function testBundledPluginAndScrollPreservation() {
 
 async function main() {
   testParsersAndUtils();
-  console.log('✓ 1/3 解析与纯函数回归测试全部通过');
+  console.log('✓ 1/4 解析与纯函数回归测试全部通过');
   await testIncrementalStore();
-  console.log('✓ 2/3 增量缓存 VaultDataStore 测试全部通过');
+  console.log('✓ 2/4 增量缓存 VaultDataStore 测试全部通过');
+  await testSpiralPomodoroRefresh();
+  console.log('✓ 3/4 螺旋番茄钟即时刷新回归测试全部通过');
   await testBundledPluginAndScrollPreservation();
-  console.log('✓ 3/3 打包产物加载、零禁用依赖与滚动保持测试全部通过');
+  console.log('✓ 4/4 打包产物加载、零禁用依赖与滚动保持测试全部通过');
 }
 
 main().catch((err) => {
